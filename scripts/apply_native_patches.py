@@ -23,6 +23,9 @@ def apply(vendor_path: Path):
             b"+        return nullptr;\n"
             b"+    }",
         )
+    if source.is_file() and "            switch (cmd) {" in source.read_text(encoding="utf-8"):
+        # Preserve upstream malformed-request handling at the dispatch boundary.
+        contents = contents.replace(b"         switch (cmd) {", b"             switch (cmd) {")
     args = ["git", "-C", str(vendor_path), "apply", "--recount"]
     if subprocess.run(args + ["--reverse", "--check", "-"], input=contents, capture_output=True).returncode == 0:
         return

@@ -39,8 +39,9 @@ def test_binding_regeneration_retains_stream_layout_and_rpc_limits():
 @pytest.mark.parametrize("patch_crlf", [False, True])
 @pytest.mark.parametrize("handshake_flags", [False, True])
 @pytest.mark.parametrize("fallible_start", [False, True])
+@pytest.mark.parametrize("dispatch_indent", [8, 12])
 def test_native_patch_applies_once_and_rejects_conflicting_sources(
-    tmp_path, monkeypatch, handshake_flags, fallible_start, patch_crlf
+    tmp_path, monkeypatch, handshake_flags, fallible_start, patch_crlf, dispatch_indent
 ):
     root = Path(__file__).resolve().parents[1]
     vendor = root / "vendor/llama.cpp"
@@ -62,6 +63,8 @@ def test_native_patch_applies_once_and_rejects_conflicting_sources(
         target.write_bytes(subprocess.check_output(["git", "show", "HEAD:" + path], cwd=vendor))
     rpc_source = tmp_path / paths[-1]
     source = rpc_source.read_text(encoding="utf-8")
+    source = source.replace("\n            switch (cmd) {", "\n        switch (cmd) {")
+    source = source.replace("\n        switch (cmd) {", "\n" + " " * dispatch_indent + "switch (cmd) {")
     if handshake_flags:
         source = source.replace("negotiate_hello(sock)", "negotiate_hello(sock, flags)")
     else:

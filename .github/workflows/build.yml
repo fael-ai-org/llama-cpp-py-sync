@@ -112,7 +112,7 @@ jobs:
 
           if [ -n "${RELEASE_TAG}" ]; then
             UPSTREAM_TAG="${RELEASE_TAG}"
-            UPSTREAM_SHA=$(git ls-remote --tags --refs ${{ env.LLAMA_CPP_REPO }} "refs/tags/${UPSTREAM_TAG}" | cut -f1)
+            UPSTREAM_SHA=$(git ls-remote --tags ${{ env.LLAMA_CPP_REPO }} "refs/tags/${UPSTREAM_TAG}" "refs/tags/${UPSTREAM_TAG}^{}" | LC_ALL=C sort -k2 | tail -n 1 | cut -f1)
             if [ -n "${UPSTREAM_SHA}" ]; then
               UPSTREAM_TAG_EXISTS="true"
             else
@@ -120,7 +120,7 @@ jobs:
               # corrected build against the matching upstream base tag.
               BASE_TAG="${UPSTREAM_TAG%%.*}"
               if [ "${BASE_TAG}" != "${UPSTREAM_TAG}" ]; then
-                BASE_SHA=$(git ls-remote --tags --refs ${{ env.LLAMA_CPP_REPO }} "refs/tags/${BASE_TAG}" | cut -f1)
+                BASE_SHA=$(git ls-remote --tags ${{ env.LLAMA_CPP_REPO }} "refs/tags/${BASE_TAG}" "refs/tags/${BASE_TAG}^{}" | LC_ALL=C sort -k2 | tail -n 1 | cut -f1)
                 if [ -n "${BASE_SHA}" ]; then
                   UPSTREAM_TAG="${BASE_TAG}"
                   UPSTREAM_SHA="${BASE_SHA}"
@@ -151,7 +151,7 @@ jobs:
             tail -n 1)
 
           if [ -n "${LATEST_UPSTREAM_TAG}" ]; then
-            LATEST_UPSTREAM_TAG_SHA=$(git ls-remote --tags --refs ${{ env.LLAMA_CPP_REPO }} "refs/tags/${LATEST_UPSTREAM_TAG}" | cut -f1)
+            LATEST_UPSTREAM_TAG_SHA=$(git ls-remote --tags ${{ env.LLAMA_CPP_REPO }} "refs/tags/${LATEST_UPSTREAM_TAG}" "refs/tags/${LATEST_UPSTREAM_TAG}^{}" | LC_ALL=C sort -k2 | tail -n 1 | cut -f1)
           else
             LATEST_UPSTREAM_TAG_SHA=""
           fi

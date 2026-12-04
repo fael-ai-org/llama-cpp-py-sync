@@ -4,6 +4,35 @@ from pathlib import Path
 WORKFLOW = Path(__file__).parents[1] / ".github" / "workflows" / "build.yml"
 
 
+def test_build_resolves_lightweight_and_annotated_tags_to_commits(tmp_path):
+    import os
+    import re
+    import shutil
+    import subprocess
+
+    git = shutil.which("git")
+    bash = str(Path(git).parents[1] / "bin/bash.exe") if os.name == "nt" else shutil.which("bash")
+    assert git and bash and Path(bash).is_file(), "Git and Bash required for workflow regression"
+    subprocess.run([git, "init", str(tmp_path)], check=True, capture_output=True)
+    subprocess.run([git, "-C", str(tmp_path), "-c", "user.name=Test", "-c",
+                    "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "fixture"],
+                   check=True, capture_output=True)
+    sha = subprocess.check_output([git, "-C", str(tmp_path), "rev-parse", "HEAD"], text=True).strip()
+    subprocess.run([git, "-C", str(tmp_path), "tag", "lightweight"], check=True)
+    subprocess.run([git, "-C", str(tmp_path), "-c", "user.name=Test", "-c",
+                    "user.email=test@example.invalid", "tag", "-a", "annotated", "-m", "fixture"], check=True)
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    for variable in ("UPSTREAM_TAG", "BASE_TAG", "LATEST_UPSTREAM_TAG"):
+        line = next(line for line in workflow.splitlines()
+                    if "git ls-remote --tags" in line and '"refs/tags/${' + variable + '}"' in line)
+        command = re.search(r"=\$\((.*)\)$", line).group(1)
+        command = command.replace("${{ env.LLAMA_CPP_REPO }}", '"' + tmp_path.as_posix() + '"')
+        for tag in ("lightweight", "annotated"):
+            output = subprocess.check_output([bash, "-o", "pipefail", "-c", command],
+                                             env={**os.environ, variable: tag}, text=True)
+            assert output.strip() == sha
+
+
 def test_manual_build_targets_are_selectable_and_publishable():
     workflow = WORKFLOW.read_text(encoding="utf-8")
     targets = [

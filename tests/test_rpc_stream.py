@@ -238,10 +238,17 @@ def test_native_registration_over_mutual_tls_rejects_unauthenticated_peer(tls_wo
 
 
 @pytest.mark.native
-@pytest.mark.parametrize("command", [20, 21, 22])
-def test_caller_stream_rejects_collective_network_commands(tls_workers, command):
-    if rpc.get_rpc_lib().RPC_PROTO_MAJOR_VERSION != 8:
-        pytest.skip("Collective command identifiers apply to RPC protocol 8")
+@pytest.mark.parametrize("command_name", ["RPC_CMD_COMM_INIT", "RPC_CMD_COMM_ALLREDUCE", "RPC_CMD_COMM_FREE"])
+def test_caller_stream_rejects_collective_network_commands(tls_workers, command_name):
+    import re
+    source_path = Path(__file__).resolve().parents[1] / "vendor/llama.cpp/ggml/src/ggml-rpc/ggml-rpc.cpp"
+    assert source_path.is_file(), "Pinned upstream RPC source required for native command acceptance"
+    source = source_path.read_text(encoding="utf-8")
+    commands = re.search(r"enum rpc_cmd\s*\{(.*?)\};", source, re.S).group(1)
+    names = re.findall(r"\bRPC_CMD_[A-Z0-9_]+\b", commands)
+    assert re.search(r"RPC_CMD_ALLOC_BUFFER\s*=\s*0", commands)
+    assert not re.search(r"=", commands.split(",", 1)[1]), "Review changed explicit command values"
+    command = names.index(command_name)
     connect, workers, _ = tls_workers
     owner = connect()
     owner.devices()  # Complete the ordinary authenticated RPC handshake first.

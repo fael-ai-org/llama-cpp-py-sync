@@ -471,19 +471,24 @@ def _linux_cuda_library_dirs() -> List[Path]:
 
 
 def _copy_linux_cuda_runtime_sos(package_dir: Path) -> int:
-    ggml_cuda = package_dir / "libggml-cuda.so.0"
-    if not ggml_cuda.exists():
-        return 0
+    candidates = sorted(path for path in package_dir.glob("libggml-cuda.so*") if path.is_file())
+    if len({path.resolve() for path in candidates}) != 1:
+        raise RuntimeError("Expected one unambiguous packaged CUDA backend shared library")
+    ggml_cuda = candidates[0]
 
-    try:
-        proc = subprocess.run(
-            ["ldd", str(ggml_cuda)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except Exception:
-        return 0
+    environment = os.environ.copy()
+    search_dirs = _linux_cuda_library_dirs()
+    if search_dirs:
+        environment["LD_LIBRARY_PATH"] = os.pathsep.join(str(path) for path in search_dirs)
+    proc = subprocess.run(
+        ["ldd", str(ggml_cuda)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=environment,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError("Failed to inspect packaged CUDA backend dependencies")
 
     output = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
 
@@ -509,17 +514,19 @@ def _copy_linux_cuda_runtime_sos(package_dir: Path) -> int:
         # ldd unresolved entry looks like: "libcudart.so.12 => not found"
         # Our regex captures "not" as the target; treat it as unresolved.
         if target == "not":
-            continue
+            raise RuntimeError(f"CUDA runtime dependency is unavailable: {name}")
 
         src = Path(target)
         if not src.exists():
-            continue
+            raise RuntimeError(f"CUDA runtime dependency is unavailable: {name}")
 
         key = name.lower()
         if key not in seen:
             seen.add(key)
             if _copy_linux_runtime_so(src, package_dir, runtime_name=name):
                 copied += 1
+            else:
+                raise RuntimeError(f"Failed to bundle CUDA runtime dependency: {name}")
 
     return copied
 

@@ -1,9 +1,11 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from scripts.build_llama_cpp import (
     _codesign_macos_package_dylibs,
+    _copy_linux_cuda_runtime_sos,
     _copy_linux_dependency_sos,
     _copy_linux_runtime_so,
     _preferred_linux_library_name,
@@ -106,6 +108,55 @@ def test_linux_library_fallback_prefers_abi_name() -> None:
     ]
 
     assert _preferred_linux_library_name(aliases) == "libggml-cuda.so.0"
+
+
+@pytest.mark.parametrize("abi", ["0", "1", "2"])
+def test_linux_cuda_runtime_bundling_tracks_backend_soname(tmp_path, monkeypatch, abi) -> None:
+    package = tmp_path / "package"
+    toolkit = tmp_path / "toolkit"
+    package.mkdir()
+    toolkit.mkdir()
+    backend = package / f"libggml-cuda.so.{abi}"
+    backend.touch()
+    runtime = toolkit / "libcudart.so.12"
+    runtime.write_bytes(b"redistributable-runtime")
+    calls = []
+
+    def inspect(args, **kwargs):
+        calls.append((args, kwargs))
+        return SimpleNamespace(returncode=0, stderr="", stdout=(
+            f"libcudart.so.12 => {runtime} (0x123)\n"
+            "libcuda.so.1 => not found\n"
+        ))
+
+    monkeypatch.setattr("scripts.build_llama_cpp._linux_cuda_library_dirs", lambda: [toolkit])
+    monkeypatch.setattr("scripts.build_llama_cpp.subprocess.run", inspect)
+    assert _copy_linux_cuda_runtime_sos(package) == 1
+    assert (package / runtime.name).read_bytes() == runtime.read_bytes()
+    assert not (package / "libcuda.so.1").exists()
+    assert calls[0][0] == ["ldd", str(backend)]
+    assert calls[0][1]["env"]["LD_LIBRARY_PATH"] == str(toolkit)
+
+
+@pytest.mark.parametrize("failure", ["missing", "ambiguous", "inspection", "unresolved", "copy"])
+def test_linux_cuda_runtime_bundling_rejects_incomplete_packages(tmp_path, monkeypatch, failure) -> None:
+    package = tmp_path / "package"
+    package.mkdir()
+    if failure != "missing":
+        (package / "libggml-cuda.so.1").touch()
+    if failure == "ambiguous":
+        (package / "libggml-cuda.so.0").touch()
+    runtime = tmp_path / "libcublas.so.12"
+    runtime.touch()
+    result = SimpleNamespace(returncode=1 if failure == "inspection" else 0, stderr="",
+                             stdout="libcublas.so.12 => " + (
+                                 "not found" if failure == "unresolved" else str(runtime)))
+    monkeypatch.setattr("scripts.build_llama_cpp._linux_cuda_library_dirs", lambda: [])
+    monkeypatch.setattr("scripts.build_llama_cpp.subprocess.run", lambda *a, **k: result)
+    if failure == "copy":
+        monkeypatch.setattr("scripts.build_llama_cpp._copy_linux_runtime_so", lambda *a, **k: False)
+    with pytest.raises(RuntimeError):
+        _copy_linux_cuda_runtime_sos(package)
 
 
 def test_linux_build_aliases_produce_one_soname_copy(tmp_path, monkeypatch) -> None:

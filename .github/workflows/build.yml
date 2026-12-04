@@ -465,7 +465,12 @@ jobs:
             -name 'libnv*.so*' \
           \) | sort
 
-          ldd_output="$(env -u LD_LIBRARY_PATH ldd "$pkg_dir/libggml-cuda.so.0" || true)"
+          mapfile -t cuda_backends < <(find "$pkg_dir" -maxdepth 1 -type f -name 'libggml-cuda.so*' | sort)
+          if [ "${#cuda_backends[@]}" -ne 1 ]; then
+            echo "Expected one packaged CUDA backend shared library" >&2
+            exit 1
+          fi
+          ldd_output="$(env -u LD_LIBRARY_PATH ldd "${cuda_backends[0]}")"
           printf '%s\n' "$ldd_output"
 
           unresolved_runtime="$(printf '%s\n' "$ldd_output" | grep '=> not found' | grep -E 'libcudart|libcublas|libcublasLt|libcusparse|libcusolver|libcurand|libnvrtc|libnvJitLink' || true)"

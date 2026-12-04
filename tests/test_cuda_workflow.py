@@ -26,6 +26,17 @@ def test_windows_cuda_runtime_dlls_are_discovered_by_pattern() -> None:
         assert pattern in workflow
 
 
+def test_linux_cuda_dependency_gate_discovers_soname_and_rejects_ldd_failure() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    gate = workflow.split("- name: Verify bundled Linux CUDA shared libraries", 1)[1]
+    gate = gate.split("- name: Generate version", 1)[0]
+    assert "-name 'libggml-cuda.so*'" in gate
+    assert '"${#cuda_backends[@]}" -ne 1' in gate
+    assert 'ldd "${cuda_backends[0]}"' in gate
+    assert "libggml-cuda.so.0" not in gate
+    assert "|| true" not in gate.split('printf', 1)[0]
+
+
 def test_macos_arm64_vulkan_wheel_is_built_and_released() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
 

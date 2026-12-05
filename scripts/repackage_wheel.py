@@ -80,7 +80,10 @@ def repackage(source: Path, output: Path, tag: str, upstream_sha: str, source_sh
                   for node in ast.parse(version_file.read_text()).body
                   if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)}
         commit = values.get("__llama_cpp_commit__", "")
-        if (values.get("__version__") != previous_version or not re.fullmatch(r"[0-9a-f]{7,40}", commit)
+        recorded_version = values.get("__version__", "")
+        if (not re.fullmatch(r"\d+(?:\.\d+)*", recorded_version)
+                or tuple(map(int, recorded_version.split("."))) != tuple(map(int, previous_version.split(".")))
+                or not re.fullmatch(r"[0-9a-f]{7,40}", commit)
                 or not upstream_sha.startswith(commit)):
             raise ValueError("Input wheel does not identify the selected upstream source")
         update_version_file(root / "metadata-project", version, upstream_sha, tag)

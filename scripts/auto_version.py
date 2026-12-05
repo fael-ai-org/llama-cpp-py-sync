@@ -125,7 +125,7 @@ def main():
 
     ref_type = os.environ.get("GITHUB_REF_TYPE")
     ref_name = os.environ.get("GITHUB_REF_NAME")
-    llama_tag = args.upstream_tag
+    llama_tag = args.upstream_tag or os.environ.get("LLAMA_CPP_RELEASE_TAG")
 
     version = None
     if llama_tag is None and ref_type == "tag" and ref_name:

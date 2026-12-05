@@ -54,3 +54,15 @@ def test_cli_uses_the_explicit_upstream_tag_on_a_branch_run(tmp_path, monkeypatc
     exec(version_file.read_text(encoding="utf-8"), namespace)
     assert namespace["__version__"] == "1.0.0"
     assert namespace["__llama_cpp_tag__"] == "v1.0.0"
+
+
+def test_manual_release_target_controls_version_on_branch_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["auto_version.py", "--project-root", str(tmp_path), "--update"])
+    monkeypatch.setenv("GITHUB_REF_TYPE", "branch")
+    monkeypatch.setenv("GITHUB_REF_NAME", "master")
+    monkeypatch.setenv("LLAMA_CPP_RELEASE_TAG", "v1.1.1")
+    auto_version.main()
+    namespace = {}
+    exec((tmp_path / "src/llama_cpp_py_sync/_version.py").read_text(), namespace)
+    assert namespace["__version__"] == "1.1.1"
+    assert namespace["__llama_cpp_tag__"] == "v1.1.1"

@@ -49,9 +49,20 @@ on:
         required: false
         default: ''
         type: string
+      repackage_run_id:
+        description: 'Existing successful Linux CUDA build run to repackage without compilation'
+        required: false
+        default: ''
+        type: string
+      repackage_sha256:
+        description: 'Exact SHA-256 of that run’s Linux CUDA wheel'
+        required: false
+        default: ''
+        type: string
 
 env:
   LLAMA_CPP_REPO: https://github.com/ggml-org/llama.cpp.git
+  LLAMA_CPP_RELEASE_TAG: ${{ inputs.release_tag || '' }}
 
 jobs:
   check-upstream:
@@ -83,6 +94,9 @@ jobs:
           REF_NAME="${{ github.ref_name }}"
           BUILD_TARGET="${{ github.event.inputs.build_target || 'all' }}"
           RELEASE_TAG_INPUT="${{ github.event.inputs.release_tag || '' }}"
+          if [ -n "${{ inputs.repackage_run_id }}" ]; then
+            BUILD_TARGET="repackage-only"
+          fi
 
           if [ "${EVENT_NAME}" = "workflow_dispatch" ] && \
              [ "${BUILD_TARGET}" != "all" ] && [ -z "${RELEASE_TAG_INPUT}" ]; then
@@ -1673,8 +1687,51 @@ jobs:
           name: wheel-windows-x64-vulkan
           path: dist/*win_amd64.whl
 
+  repackage-linux-cuda:
+    needs: check-upstream
+    if: github.event_name == 'workflow_dispatch' && inputs.repackage_run_id != '' && inputs.signed_release_id == ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Install wheel packaging tools
+        run: python -m pip install wheel
+      - name: Download the existing CUDA wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: wheel-linux-x86_64-cuda-cu128
+          path: existing-wheel
+          run-id: ${{ inputs.repackage_run_id }}
+          github-token: ${{ github.token }}
+      - name: Correct version and verify unchanged native payload
+        env:
+          SOURCE_SHA256: ${{ inputs.repackage_sha256 }}
+          RELEASE_TAG: ${{ needs.check-upstream.outputs.release_tag }}
+          UPSTREAM_SHA: ${{ needs.check-upstream.outputs.upstream_sha }}
+        run: |
+          set -euo pipefail
+          wheels=(existing-wheel/*.whl)
+          test "${#wheels[@]}" -eq 1
+          python scripts/repackage_wheel.py "${wheels[0]}" --output dist --release-tag "$RELEASE_TAG" --upstream-sha "$UPSTREAM_SHA" --source-sha256 "$SOURCE_SHA256"
+      - name: Attest repackaged wheel
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/*.whl
+      - name: Upload wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-linux-x86_64-cuda-cu128
+          path: dist/*.whl
+
   release:
-    needs: [check-upstream, build-linux-x86_64, build-linux-x86_64-cuda, build-linux-x86_64-vulkan, build-macos-arm64, build-macos-arm64-vulkan, build-macos-x86_64, build-macos-x86_64-vulkan, build-windows-x64, build-windows-x64-cuda, build-windows-x64-vulkan]
+    needs: [check-upstream, repackage-linux-cuda, build-linux-x86_64, build-linux-x86_64-cuda, build-linux-x86_64-vulkan, build-macos-arm64, build-macos-arm64-vulkan, build-macos-x86_64, build-macos-x86_64-vulkan, build-windows-x64, build-windows-x64-cuda, build-windows-x64-vulkan]
     if: always() && !failure() && !cancelled() && needs.check-upstream.result == 'success' && needs.check-upstream.outputs.publish_release == 'true'
     runs-on: ubuntu-latest
     permissions:

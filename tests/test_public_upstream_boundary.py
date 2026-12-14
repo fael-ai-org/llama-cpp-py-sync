@@ -28,3 +28,13 @@ def test_standard_build_has_no_alternate_native_source_profile():
 
     assert "native_profile" not in inspect.signature(build_llama_cpp).parameters
     assert not (ROOT / "scripts/native_profiles.py").exists()
+
+
+def test_regenerated_bindings_preserve_preexisting_rpc_transport():
+    from llama_cpp_py_sync._cffi_bindings import ffi
+
+    assert ffi.sizeof("ggml_rpc_stream") > 0
+    bindings = (ROOT / "src/llama_cpp_py_sync/_cffi_bindings.py").read_text()
+    for name in ("ggml_backend_rpc_add_stream", "ggml_backend_rpc_serve_stream",
+                 "ggml_backend_rpc_remove_stream"):
+        assert name + "(" in bindings

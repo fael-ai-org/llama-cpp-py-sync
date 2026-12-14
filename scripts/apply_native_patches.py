@@ -1,5 +1,6 @@
 """Apply the pre-existing RPC transport extension; do not modify model implementations."""
 import argparse
+import os
 import subprocess
 from pathlib import Path
 
@@ -45,12 +46,15 @@ def apply(vendor_path: Path):
 
 def _apply_patch_bytes(vendor_path: Path, contents: bytes):
     args = ["git", "-C", str(vendor_path), "apply", "--recount"]
-    if subprocess.run(args + ["--reverse", "--check", "-"], input=contents, capture_output=True).returncode == 0:
+    # An archive nested in another repository must not inherit that repository's
+    # prefix: git apply otherwise reports success while skipping every hunk.
+    environment = dict(os.environ, GIT_CEILING_DIRECTORIES=str(vendor_path.resolve().parent))
+    if subprocess.run(args + ["--reverse", "--check", "-"], input=contents, capture_output=True, env=environment).returncode == 0:
         return
     # Keep failed forward checks visible in CI, including the exact conflicting
     # file and hunk. Only the expected negative reverse probe is quiet.
-    subprocess.run(args + ["--check", "-"], input=contents, check=True)
-    subprocess.run(args + ["-"], input=contents, check=True)
+    subprocess.run(args + ["--check", "-"], input=contents, check=True, env=environment)
+    subprocess.run(args + ["-"], input=contents, check=True, env=environment)
 
 
 if __name__ == "__main__":

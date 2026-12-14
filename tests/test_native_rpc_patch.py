@@ -124,3 +124,23 @@ def test_generated_manifest_fingerprints_each_packaged_native_patch(tmp_path):
     generate_bindings_file(tmp_path, tmp_path / "vendor", output, commit_sha="a" * 40)
     manifest = json.loads(output.with_name("native_manifest.json").read_text())
     assert {item["name"]: item["sha256"] for item in manifest["native_patches"]} == expected
+
+
+def test_archive_inside_unrelated_repository_applies_transport(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    subprocess.run(["git", "init", str(parent)], check=True, capture_output=True)
+    archive = parent / "archive"
+    source = Path(__file__).resolve().parents[1] / "vendor/llama.cpp"
+    if not (source / ".git").exists():
+        pytest.skip("Vendored Git source required for patch acceptance")
+    paths = ["ggml/include/ggml-rpc.h", "ggml/src/ggml-rpc/transport.h",
+             "ggml/src/ggml-rpc/transport.cpp", "ggml/src/ggml-rpc/ggml-rpc.cpp"]
+    for name in paths:
+        target = archive / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(subprocess.check_output(["git", "show", "HEAD:" + name], cwd=source))
+    apply(archive)
+    assert "ggml_backend_rpc_serve_stream" in (archive / paths[0]).read_text()
+    apply(archive)
+    assert not (parent / "ggml").exists()

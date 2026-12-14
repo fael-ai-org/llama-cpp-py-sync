@@ -476,6 +476,7 @@ jobs:
             -name 'libcusparse.so*' -o \
             -name 'libcusolver.so*' -o \
             -name 'libcurand.so*' -o \
+            -name 'libnccl.so*' -o \
             -name 'libnv*.so*' \
           \) | sort
 
@@ -487,14 +488,14 @@ jobs:
           ldd_output="$(env -u LD_LIBRARY_PATH ldd "${cuda_backends[0]}")"
           printf '%s\n' "$ldd_output"
 
-          unresolved_runtime="$(printf '%s\n' "$ldd_output" | grep '=> not found' | grep -E 'libcudart|libcublas|libcublasLt|libcusparse|libcusolver|libcurand|libnvrtc|libnvJitLink' || true)"
+          unresolved_runtime="$(printf '%s\n' "$ldd_output" | grep '=> not found' | grep -E 'libcudart|libcublas|libcublasLt|libcusparse|libcusolver|libcurand|libnvrtc|libnvJitLink|libnccl' || true)"
           if [ -n "$unresolved_runtime" ]; then
             echo "Unresolved bundled CUDA runtime libraries remain:" >&2
             printf '%s\n' "$unresolved_runtime" >&2
             exit 1
           fi
 
-          nonlocal_runtime="$(printf '%s\n' "$ldd_output" | grep -E 'libcudart|libcublas|libcublasLt|libcusparse|libcusolver|libcurand|libnvrtc|libnvJitLink' | grep -Fv "$pkg_dir" || true)"
+          nonlocal_runtime="$(printf '%s\n' "$ldd_output" | grep -E 'libcudart|libcublas|libcublasLt|libcusparse|libcusolver|libcurand|libnvrtc|libnvJitLink|libnccl' | grep -Fv "$pkg_dir" || true)"
           if [ -n "$nonlocal_runtime" ]; then
             echo "CUDA runtime libraries were not resolved from the package directory:" >&2
             printf '%s\n' "$nonlocal_runtime" >&2

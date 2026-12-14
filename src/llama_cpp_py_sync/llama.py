@@ -16,9 +16,19 @@ import time
 from contextlib import closing
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Mapping, Sequence
+from weakref import WeakSet
 
 from llama_cpp_py_sync._cffi_bindings import get_ffi, get_lib
 from llama_cpp_py_sync.constraints import resolve_grammar
+
+
+class NativeDecodeError(RuntimeError):
+    """A failed native decode with its exact status code."""
+
+    def __init__(self, code):
+        self.code = int(code)
+        super().__init__(f'llama_decode failed with code {self.code}')
+
 
 # `ggml_type` values accepted for the KV cache. Kept to the types that are
 # actually useful for type_k / type_v rather than mirroring the whole enum.
@@ -192,6 +202,7 @@ class Llama:
         >>> print(response)
     """
 
+
     def __init__(
         self,
         model_path: str,
@@ -316,14 +327,10 @@ class Llama:
         # llama.cpp folded use_mmap / use_mlock / use_direct_io into a single
         # llama_load_mode enum. An explicit load_mode wins; otherwise the legacy
         # booleans are translated, with mlock implying mmap as upstream defines.
-        if load_mode is not None:
-            model_params.load_mode = self._resolve_load_mode(load_mode)
-        elif use_mlock:
-            model_params.load_mode = 2  # LLAMA_LOAD_MODE_MLOCK (implies mmap)
-        elif use_mmap:
-            model_params.load_mode = 1  # LLAMA_LOAD_MODE_MMAP
-        else:
-            model_params.load_mode = 0  # LLAMA_LOAD_MODE_NONE
+        mode = self._resolve_load_mode(load_mode) if load_mode is not None else (
+            2 if use_mlock else 1 if use_mmap else 0
+        )
+        self._configure_model_loading(model_params, mode)
 
         if self._verbose:
             print(f"Loading model from {model_path}...")
@@ -336,6 +343,7 @@ class Llama:
         if self._model == self._ffi.NULL:
             raise RuntimeError(f"Failed to load model from {model_path}")
 
+        self._prefix_lm = self._detect_prefix_lm()
         ctx_params = self._lib.llama_context_default_params()
         ctx_params.n_ctx = n_ctx
         ctx_params.n_batch = n_batch
@@ -347,12 +355,11 @@ class Llama:
         ctx_params.n_threads_batch = (
             n_threads_batch if n_threads_batch is not None else n_thr
         )
-        # Native audio generation consumes the backbone's last hidden state via
-        # llama_get_embeddings_ith().  A projector may be supplied only later
-        # to generate_audio(), so the context must retain embeddings from the
-        # outset.  The public text-embedding API remains gated by
-        # ``self._embedding`` below.
-        ctx_params.embeddings = True
+        # Audio generation needs the backbone's hidden states even when its
+        # projector is attached later. Diffusion evaluates the full noncausal
+        # sequence, but only needs logits at unresolved output positions;
+        # requesting embeddings forces every prompt position to be an output.
+        ctx_params.embeddings = bool(embedding) or not self._lib.llama_model_is_diffusion(self._model)
         if type_k is not None:
             ctx_params.type_k = _resolve_ggml_type(type_k)
         if type_v is not None:
@@ -396,6 +403,21 @@ class Llama:
             print(f"  Vocab size: {self.n_vocab}")
             print(f"  Context size: {self.n_ctx}")
             print(f"  Embedding size: {self.n_embd}")
+
+    @staticmethod
+    def _configure_model_loading(params, mode: int):
+        """Apply the selected load mode to the matched native parameter ABI."""
+        if hasattr(params, "load_mode"):
+            params.load_mode = mode
+            return
+        if mode not in LLAMA_LOAD_MODES.values():
+            raise ValueError("Unknown load mode for native boolean loading parameters")
+        if mode == 3 and not hasattr(params, "use_direct_io"):
+            raise ValueError("Native loading parameters do not support direct I/O")
+        params.use_mmap = mode in (1, 2)
+        params.use_mlock = mode == 2
+        if hasattr(params, "use_direct_io"):
+            params.use_direct_io = mode == 3
 
     def _resolve_load_mode(self, value: int | str) -> int:
         """Map a load-mode name to its enum value, passing ints through.
@@ -449,6 +471,8 @@ class Llama:
 
     def close(self):
         """Explicitly release model resources."""
+        if getattr(self, '_assistant_heads', None):
+            raise RuntimeError('Close paired assistants before closing their target')
         if getattr(self, "_multimodal_context", None) is not None:
             self._multimodal_context.close()
             self._multimodal_context = None
@@ -462,6 +486,20 @@ class Llama:
         if hasattr(self, "_model") and self._model is not None:
             self._lib.llama_model_free(self._model)
             self._model = None
+
+    def _register_assistant_head(self, head):
+        """Register a borrowing context without transferring model ownership."""
+        heads = getattr(self, '_assistant_heads', None)
+        if heads is None:
+            heads = self._assistant_heads = WeakSet()
+        if heads:
+            raise RuntimeError('The target already has a paired assistant')
+        heads.add(head)
+
+    def _unregister_assistant_head(self, head):
+        heads = getattr(self, '_assistant_heads', None)
+        if heads is not None:
+            heads.discard(head)
 
     def __enter__(self):
         return self
@@ -659,9 +697,14 @@ class Llama:
         n_threads: int | None = None,
         flash_attn_type: int | None = None,
         warmup: bool = True,
+        cancel_callback: Callable[[], bool] | None = None,
     ) -> Any:
         """Load one projector context and keep it for subsequent turns."""
         from llama_cpp_py_sync.multimodal import MultimodalContext
+
+        if cancel_callback is not None:
+            from llama_cpp_py_sync.multimodal import _check_cancelled
+            _check_cancelled(cancel_callback)
 
         requested_path = None if projector_path is None else os.path.abspath(str(projector_path))
         options = (
@@ -688,6 +731,7 @@ class Llama:
             n_threads=n_threads,
             flash_attn_type=flash_attn_type,
             warmup=warmup,
+            **({"cancel_callback": cancel_callback} if cancel_callback is not None else {}),
         )
         self._multimodal_context = context
         self._multimodal_context_options = options
@@ -844,6 +888,8 @@ class Llama:
         """
         if not tokens:
             return n_past
+        if n_past == 0 and getattr(self, '_prefix_lm', False):
+            return Llama.prefill_prefix_tokens(self, tokens)
 
         total = len(tokens)
         offset = 0
@@ -867,20 +913,24 @@ class Llama:
 
                 result = self._lib.llama_decode(self._ctx, batch)
                 if result != 0:
-                    raise RuntimeError(f"llama_decode failed with code {result}")
-                tracked = getattr(self, "_chat_cache_tokens", None)
-                if tracked is not None:
-                    if len(tracked) == n_past + offset:
-                        tracked.extend(chunk)
-                    else:
-                        self._chat_cache_tokens = None
-                        self._chat_cache_key = None
+                    raise NativeDecodeError(result)
+                Llama._record_evaluated_tokens(self, chunk, n_past + offset)
             finally:
                 self._lib.llama_batch_free(batch)
 
             offset += len(chunk)
 
         return n_past + total
+
+    def _record_evaluated_tokens(self, tokens, position):
+        """Track only tokens actually retained in the native target context."""
+        tracked = getattr(self, '_chat_cache_tokens', None)
+        if tracked is not None:
+            if len(tracked) == position:
+                tracked.extend(tokens)
+            else:
+                self._chat_cache_tokens = None
+                self._chat_cache_key = None
 
     def _sample_token(self) -> int:
         """Sample the next token from the model's output."""
@@ -911,6 +961,11 @@ class Llama:
         the entire context, including any attention cells already removed.
         No native state is serialized or restored through Python.
         """
+        if getattr(self, '_prefix_lm', False):
+            # Extending the bidirectional prompt changes old hidden states.
+            # The complete-prefix evaluator owns the atomic native reset.
+            self._chat_cache_tokens = self._chat_cache_key = None
+            return 0, 'prefix_lm_full_prefill'
         cached = getattr(self, "_chat_cache_tokens", None)
         reason = "disabled" if cache_key is None else "session_changed"
         if cache_key is not None and cache_key == getattr(self, "_chat_cache_key", None) and cached:
@@ -956,6 +1011,7 @@ class Llama:
         seed: int | None,
         grammar: str | None = None,
         grammar_root: str = "root",
+        *, frequency_penalty: float = 0.0, presence_penalty: float = 0.0,
     ) -> None:
         """Create the sampler chain used by text and multimodal requests."""
         if hasattr(self, "_sampler") and self._sampler is not None:
@@ -969,8 +1025,8 @@ class Llama:
                 self.n_vocab,
                 repeat_last_n,
                 repeat_penalty,
-                0.0,
-                0.0,
+                frequency_penalty,
+                presence_penalty,
             ),
         )
         if grammar is not None:
@@ -1156,12 +1212,18 @@ class Llama:
             result = self._lib.llama_chat_apply_template(
                 template, message_array, len(rendered), True, output, size
             )
-            if result < 0:
-                size = -int(result)
+            # The C API returns the required byte count, not a negative size.
+            # Reserve one extra byte for the native writer's terminator.
+            if result >= size:
+                if result >= 2**31 - 1:
+                    raise ValueError("Chat template exceeds the native buffer limit")
+                size = int(result) + 1
                 output = self._ffi.new(f"char[{size}]")
                 result = self._lib.llama_chat_apply_template(
                     template, message_array, len(rendered), True, output, size
                 )
+                if result >= size:
+                    raise RuntimeError("Chat template output changed during buffer allocation")
             if result >= 0:
                 return self._ffi.string(output, result).decode("utf-8", "replace"), images
 
@@ -1169,6 +1231,55 @@ class Llama:
         # boundaries.  The exact content-part order is retained above.
         fallback = "".join(f"{role}: {content}\n" for role, content in rendered)
         return fallback + "assistant:", images
+
+    def get_diffusion_capacity(
+        self, *, max_logits_bytes: int = 512 * 1024 * 1024,
+        cancel_callback: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        """Return live native sequence/row limits for serialized diffusion use.
+
+        max_sequence_tokens includes the input; logit_rows bounds output only
+        when selected_outputs is true, otherwise it bounds the full sequence.
+        Model weights and compute workspace must be admitted separately.
+        supports_blockwise_refinement declares the optional block_length API.
+        """
+        from llama_cpp_py_sync._diffusion import diffusion_capacity
+
+        return dict(diffusion_capacity(self, max_logits_bytes=max_logits_bytes, cancel_callback=cancel_callback),
+                    supports_blockwise_refinement=True)
+
+    def generate_diffusion(
+        self, prompt: str, *, max_tokens: int = 128, steps: int | None = None,
+        temperature: float = 0.0, top_k: int = 0, top_p: float = 1.0,
+        seed: int | None = None, stop_sequences: list[str] | None = None,
+        cancel_callback: Callable[[], bool] | None = None,
+        on_progress: Callable[[int, int], None] | None = None,
+        max_logits_bytes: int = 512 * 1024 * 1024,
+        return_details: bool = False,
+        block_length: int | None = None,
+    ) -> str | dict[str, Any]:
+        """Generate stable text using a declared diffusion model.
+
+        This uses full-sequence masked refinement, not autoregressive KV reuse.
+        Both context batch widths must fit the prompt plus requested output.
+        Progress reports refinement steps; draft text is not streamed.
+        block_length optionally refines successive output blocks, retaining
+        full noncausal attention. steps is the total budget across all blocks
+        and must cover at least one step per block. None retains one block.
+        With return_details, return text, stop_reason, input_tokens and
+        output_tokens. Output counts the stable sequence before string stops
+        and excludes the first end token and any padding beyond it.
+        Cancellation raises concurrent.futures.CancelledError.
+        """
+        from llama_cpp_py_sync._diffusion import generate_diffusion
+
+        return generate_diffusion(
+            self, prompt, max_tokens=max_tokens, steps=steps, temperature=temperature,
+            top_k=top_k, top_p=top_p, seed=seed, stop_sequences=stop_sequences,
+            cancel_callback=cancel_callback, on_progress=on_progress,
+            max_logits_bytes=max_logits_bytes, return_details=return_details,
+            block_length=block_length,
+        )
 
     def generate(
         self,
@@ -1335,6 +1446,17 @@ class Llama:
                         images,
                         cancel_callback=cancel_callback,
                     ) as tokenized:
+                        # mtmd requests logits only on the last chunk. A vocabulary
+                        # that drops the assistant suffix can leave only image
+                        # embeddings, which cannot seed llama_sampler_sample.
+                        if prompt.rsplit(multimodal_context.marker, 1)[-1].strip():
+                            last = None
+                            for chunk in tokenized:
+                                last = chunk
+                            if last is None or last.type != "text" or last.n_tokens == 0:
+                                from llama_cpp_py_sync.multimodal import MultimodalError
+
+                                raise MultimodalError("Tokenizer produced no final chat text tokens")
                         n_past = multimodal_context.evaluate_prompt(
                             tokenized, cancel_callback=cancel_callback
                         )
@@ -1595,6 +1717,7 @@ class Llama:
                     else context._ffi.new("char[]", language.strip().encode("utf-8"))
                 )
                 inp = context._ffi.new("struct mtmd_helper_gen_audio_inp *")
+                inp[0] = context._lib.mtmd_helper_gen_audio_inp_default()
                 inp.seq_id = 0
                 inp.prompt = prompt_buf
                 inp.prompt_len = len(prompt_bytes)
@@ -1602,6 +1725,7 @@ class Llama:
                 inp.lang = language_buf
                 inp.top_k = int(top_k)
                 inp.top_p = float(top_p)
+                inp.temp = float(temperature)
                 inp.seed = 0xFFFFFFFF if seed is None else int(seed) & 0xFFFFFFFF
                 inp.out_type = 1 if fmt == "wav" else 0
                 if context._lib.mtmd_helper_gen_audio_set_input(helper, inp) != 0:
@@ -1809,6 +1933,154 @@ class Llama:
         """Get one pooled vector, or per-token vectors when requested."""
         value = self._get_embeddings_raw_batch([text], per_token=per_token)[0]
         return self._normalize_embedding_value(value, normalize)
+
+    def _detect_prefix_lm(self) -> bool:
+        """Read the model's declared attention contract without a name heuristic."""
+        getter = getattr(self._lib, 'llama_model_meta_val_str', None)
+        if not callable(getter):
+            return False
+        buffer = self._ffi.new('char[]', 32)
+        for key, expected in ((b'general.architecture', b'hrm_text'),
+                              (b'hrm_text.hrm.prefix_lm', b'true')):
+            length = getter(self._model, key, buffer, 32)
+            if type(length) is not int or not 0 < length < 32 or self._ffi.string(buffer) != expected:
+                return False
+        return True
+
+    @property
+    def is_prefix_lm(self) -> bool:
+        """Whether this loaded model declares a bidirectional prompt."""
+        return bool(getattr(self, '_prefix_lm', False))
+
+    def prefill_prefix_tokens(
+        self, token_ids: Sequence[int], *,
+        cancel_callback: Callable[[], bool] | None = None,
+    ) -> int:
+        """Replace one decoder request with a complete bidirectional prefix.
+
+        All prompt tokens must fit one physical batch. Subsequent answer
+        tokens use ordinary causal decoding at the returned position. This
+        clears prior context and invalidates token-prefix reuse; partial
+        prefix replay, multi-sequence requests and embedding mode are rejected.
+        Callers serialize context operations and own the native abort hook.
+        """
+        if not self._model or not self._ctx:
+            raise RuntimeError("Model is closed")
+        lib, ctx, ffi = self._lib, self._ctx, self._ffi
+        required = ("llama_get_causal_attn", "llama_set_causal_attn", "llama_synchronize",
+                    "llama_n_batch", "llama_n_ubatch", "llama_batch_init", "llama_batch_free",
+                    "llama_decode")
+        if not all(callable(getattr(lib, name, None)) for name in required):
+            raise RuntimeError("Native complete-prefix evaluation is unavailable")
+        tokens = tuple(token_ids)
+        if (not tokens or len(tokens) > min(self.n_ctx, lib.llama_n_batch(ctx), lib.llama_n_ubatch(ctx))
+                or any(type(token) is not int or not 0 <= token < self.n_vocab for token in tokens)):
+            raise ValueError("Complete prefix must fit context and one physical batch")
+        if self._embedding or self.n_seq_max != 1 or not lib.llama_get_causal_attn(ctx):
+            raise ValueError("Prefix prefill requires one causal decoder sequence")
+        if cancel_callback is not None and not callable(cancel_callback):
+            raise ValueError("Cancellation callback must be callable")
+        if cancel_callback is not None and cancel_callback():
+            raise NativeDecodeError(2)
+        batch = lib.llama_batch_init(len(tokens), 0, 1)
+        touched, completed = False, False
+        try:
+            if any(getattr(batch, name) == ffi.NULL for name in
+                   ("token", "pos", "n_seq_id", "seq_id", "logits")):
+                raise RuntimeError("Native prefix batch allocation failed")
+            batch.n_tokens = len(tokens)
+            for index, token in enumerate(tokens):
+                if batch.seq_id[index] == ffi.NULL:
+                    raise RuntimeError("Native prefix sequence allocation failed")
+                batch.token[index], batch.pos[index] = token, index
+                batch.n_seq_id[index], batch.seq_id[index][0] = 1, 0
+                batch.logits[index] = int(index + 1 == len(tokens))
+            self._clear_context_state()
+            touched = True
+            lib.llama_set_causal_attn(ctx, False)
+            try:
+                result = lib.llama_decode(ctx, batch)
+            finally:
+                lib.llama_synchronize(ctx)
+            if result != 0:
+                raise NativeDecodeError(result)
+            if cancel_callback is not None and cancel_callback():
+                raise NativeDecodeError(2)
+            completed = True
+            return len(tokens)
+        finally:
+            try:
+                if touched:
+                    lib.llama_set_causal_attn(ctx, True)
+                    if not completed:
+                        self._clear_context_state()
+            finally:
+                lib.llama_batch_free(batch)
+
+    def score_labels(
+        self, prompt: str, label_token_ids: Sequence[int], *,
+        images: Sequence[Any] = (), context: Any = None,
+        cancel_callback: Callable[[], bool] | None = None,
+    ) -> list[float]:
+        """Read selected vocabulary logits at the last prompt position.
+
+        For causal label-readout decision models, not joint span heads.
+        An optional model-owned multimodal context evaluates image inputs using
+        native mtmd positions. No sampling or answer-token generation occurs.
+        The caller owns the native abort hook, as for span decision scoring;
+        cancel_callback also checks preparation and media evaluation boundaries.
+        Clears context before and after scoring; returns independent floats.
+        """
+        import math
+
+        if not self._model or not self._ctx:
+            raise RuntimeError("Model is closed")
+        labels = tuple(label_token_ids)
+        if (not isinstance(prompt, str) or not prompt or len(prompt) > 1_000_000
+                or not 2 <= len(labels) <= 255
+                or any(type(token) is not int or not 0 <= token < self.n_vocab for token in labels)
+                or len(set(labels)) != len(labels)):
+            raise ValueError("Expected a nonempty prompt and distinct vocabulary labels")
+        if self._embedding:
+            raise ValueError("Label scoring requires logits, not embedding mode")
+        if bool(images) != (context is not None) or (context is not None and context.model is not self):
+            raise ValueError("Image labels require this model's multimodal context")
+        if not callable(getattr(self._lib, "llama_get_logits_ith", None)):
+            raise RuntimeError("Native vocabulary logits are unavailable")
+
+        def check_cancelled():
+            if cancel_callback is not None and cancel_callback():
+                from llama_cpp_py_sync.multimodal import MultimodalCancelledError
+
+                raise MultimodalCancelledError("Label scoring cancelled")
+
+        check_cancelled()
+        self._clear_context_state()
+        try:
+            if context is None:
+                tokens = self.tokenize(prompt, add_special=False, parse_special=True)
+                if not tokens or len(tokens) > self.n_ctx:
+                    raise ValueError("Label prompt exceeds the model context window")
+                self._eval_tokens(tokens, 0)
+            else:
+                with context.tokenize_prompt(prompt, images, add_special=False,
+                        parse_special=True, cancel_callback=cancel_callback) as prepared:
+                    chunks = list(prepared)
+                    if (not chunks or chunks[-1].type != "text" or not chunks[-1].n_tokens
+                            or sum(chunk.n_pos for chunk in chunks) > self.n_ctx):
+                        raise ValueError("Label media needs final text within the context window")
+                    context.evaluate_prompt(prepared, cancel_callback=cancel_callback)
+            check_cancelled()
+            pointer = self._lib.llama_get_logits_ith(self._ctx, -1)
+            if pointer == self._ffi.NULL:
+                raise RuntimeError("Native model returned no label logits")
+            values = [float(pointer[token]) for token in labels]
+            if not all(math.isfinite(value) for value in values):
+                raise RuntimeError("Native model returned invalid label logits")
+            return values
+        finally:
+            self._clear_context_state()
+
 
     def get_embeddings_batch(
         self,

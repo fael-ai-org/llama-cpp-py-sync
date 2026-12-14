@@ -11,6 +11,7 @@ from llama_cpp_py_sync.multimodal import (
     MultimodalCancelledError,
     MultimodalContext,
     MultimodalPrompt,
+    ProjectorCompatibilityError,
     _check_cancelled,
 )
 
@@ -57,13 +58,15 @@ def test_source_manifest_bindings_and_version_use_one_commit():
         assert vendor_sha == expected_sha
 
 
-def test_audio_only_projector_is_accepted(monkeypatch, tmp_path):
+@pytest.mark.parametrize("input_audio,output_audio", [(True, False), (False, True), (False, False)])
+def test_audio_projector_input_and_output_capabilities(monkeypatch, tmp_path, input_audio, output_audio):
     projector = tmp_path / "audio-mmproj.gguf"
     projector.write_bytes(b"gguf")
 
     class Caps:
         inp_vision = False
-        inp_audio = True
+        inp_audio = input_audio
+        gen_audio = output_audio
 
     class Params:
         use_gpu = False
@@ -78,8 +81,8 @@ def test_audio_only_projector_is_accepted(monkeypatch, tmp_path):
         progress_callback_user_data = None
 
     class Info:
-        type = 0
-        sample_rate = 0
+        type = int(output_audio)
+        sample_rate = 24000 if output_audio else 0
         model_variant = None
 
     class Lib:
@@ -96,7 +99,7 @@ def test_audio_only_projector_is_accepted(monkeypatch, tmp_path):
             return False
 
         def mtmd_support_audio(self, _ctx):
-            return True
+            return input_audio
 
         def mtmd_gen_audio_get_info(self, _ctx):
             return Info()
@@ -128,10 +131,15 @@ def test_audio_only_projector_is_accepted(monkeypatch, tmp_path):
     )()
     monkeypatch.setattr("llama_cpp_py_sync.multimodal.get_ffi", lambda: FFI())
     monkeypatch.setattr("llama_cpp_py_sync.multimodal.get_mtmd_lib", lambda: Lib())
+    if not input_audio and not output_audio:
+        with pytest.raises(ProjectorCompatibilityError):
+            MultimodalContext(model, projector, warmup=False)
+        return
     with MultimodalContext(model, projector, warmup=False) as context:
-        assert context.supports_audio
+        assert context.supports_audio is input_audio
         assert not context.supports_vision
-        assert context.capabilities["projector_type"] == "audio"
+        assert context.capabilities["audio_generation"] is output_audio
+        assert context.capabilities["projector_type"] == ("audio-generation" if output_audio else "audio")
 
 
 def test_public_audio_methods_and_capability_api_exist():
@@ -186,3 +194,43 @@ def test_audio_prompt_cleanup_is_idempotent():
     prompt.close()
     prompt.close()
     assert freed == [("chunks", "chunks"), ("bitmap", "audio")]
+
+
+def test_audio_request_preserves_native_defaults_and_requested_temperature():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from llama_cpp_py_sync._cffi_bindings import ffi
+    from llama_cpp_py_sync.llama import Llama
+
+    defaults = ffi.new("struct mtmd_helper_gen_audio_inp *")
+    defaults.speed = 1.0
+    defaults.loudness = -16.0
+    defaults.cfg_scale = 1.5
+    defaults.flow_steps = 12
+    captured = {}
+
+    def reject_after_capture(_helper, value):
+        captured.update(speed=float(value.speed), loudness=float(value.loudness),
+                        cfg_scale=float(value.cfg_scale), flow_steps=int(value.flow_steps),
+                        temperature=float(value.temp), prompt=ffi.string(value.prompt),
+                        seed=int(value.seed), out_type=int(value.out_type))
+        return 1
+
+    native = SimpleNamespace(
+        mtmd_gen_audio_get_info=Mock(return_value=SimpleNamespace(type=1)),
+        mtmd_helper_gen_audio_init=Mock(return_value=object()),
+        mtmd_helper_gen_audio_inp_default=Mock(return_value=defaults[0]),
+        mtmd_helper_gen_audio_set_input=Mock(side_effect=reject_after_capture),
+        mtmd_helper_gen_audio_free=Mock(),
+    )
+    context = SimpleNamespace(_ffi=ffi, _lib=native, _ctx=object())
+    model = SimpleNamespace(_ctx=object(), _clear_context_state=Mock(),
+                            _configure_generation_sampler=Mock(), _set_abort_callback=Mock(),
+                            _get_multimodal_context=Mock(return_value=context))
+    with pytest.raises(ValueError, match="rejected the requested options"):
+        Llama.generate_audio(model, "Hello", temperature=0.25, seed=42)
+    assert captured == dict(speed=1.0, loudness=-16.0, cfg_scale=1.5, flow_steps=12,
+                            temperature=0.25, prompt=b"Hello", seed=42, out_type=1)
+    native.mtmd_helper_gen_audio_inp_default.assert_called_once_with()
+    native.mtmd_helper_gen_audio_free.assert_called_once()
+    model._set_abort_callback.assert_called_with(None)

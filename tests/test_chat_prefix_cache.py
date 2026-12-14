@@ -85,6 +85,22 @@ def test_invalid_transformed_prompts_fail_before_native_evaluation(transform):
     assert not any(isinstance(event, tuple) and event[0] == 'eval' for event in events)
 
 
+@pytest.mark.parametrize('tail', [[], [SimpleNamespace(type='image')],
+                                  [SimpleNamespace(type='text', n_tokens=0)]])
+def test_missing_assistant_tokens_never_reaches_sampling(tail):
+    from llama_cpp_py_sync.multimodal import MultimodalError
+
+    model, events = model_fixture()
+    model._format_chat_prompt = lambda *_: ('user: read<media>\nassistant:', [('image/png', b'fixture')])
+    context = SimpleNamespace(model=model, marker='<media>',
+                              tokenize_prompt=lambda *_a, **_kw: nullcontext(tail),
+                              evaluate_prompt=lambda *_a, **_kw: pytest.fail('decoded missing suffix'))
+    with pytest.raises(MultimodalError, match='no final chat text tokens'):
+        complete(model, 'unused', key=None, multimodal_context=context)
+    assert events[-1] == 'clear'
+    assert model._chat_cache_key is None
+
+
 def test_multimodal_prompt_policy_is_applied_before_image_tokenization():
     model, events = model_fixture()
     images = [('image/png', b'fixture')]
@@ -92,7 +108,7 @@ def test_multimodal_prompt_policy_is_applied_before_image_tokenization():
     observed = []
     def tokenize(prompt, supplied_images, **_):
         observed.append((prompt, supplied_images))
-        return nullcontext('tokens')
+        return nullcontext([SimpleNamespace(type='image'), SimpleNamespace(type='text', n_tokens=3)])
     context = SimpleNamespace(model=model, marker='<media>', tokenize_prompt=tokenize,
                               evaluate_prompt=lambda *a, **kw: 12)
     answer = complete(model, 'unused', key=None, multimodal_context=context,

@@ -132,6 +132,8 @@ def _attr_chain(node: ast.AST) -> str | None:
     return None
 
 
+
+
 def _direct_lib_call_arities(py_source: str) -> dict[str, list[int]]:
     tree = ast.parse(py_source)
     found: dict[str, list[int]] = {}
@@ -182,6 +184,7 @@ def main() -> int:
 
     modules = [
         root / "src" / "llama_cpp_py_sync" / "llama.py",
+        root / "src" / "llama_cpp_py_sync" / "assistant.py",
         root / "src" / "llama_cpp_py_sync" / "embeddings.py",
         root / "src" / "llama_cpp_py_sync" / "multimodal.py",
     ]

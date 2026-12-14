@@ -1,4 +1,4 @@
-"""Apply the reviewed RPC stream extension, rejecting incompatible sources."""
+"""Apply the pre-existing RPC transport extension; do not modify model implementations."""
 import argparse
 import subprocess
 from pathlib import Path
@@ -24,8 +24,26 @@ def apply(vendor_path: Path):
             b"+    }",
         )
     if source.is_file() and "            switch (cmd) {" in source.read_text(encoding="utf-8"):
-        # Preserve upstream malformed-request handling at the dispatch boundary.
+        # New upstream typed-request dispatch catches malformed requests. Keep
+        # the stream network restriction at that dispatch boundary.
         contents = contents.replace(b"         switch (cmd) {", b"             switch (cmd) {")
+    _apply_patch_bytes(vendor_path, contents)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+def _apply_patch_bytes(vendor_path: Path, contents: bytes):
     args = ["git", "-C", str(vendor_path), "apply", "--recount"]
     if subprocess.run(args + ["--reverse", "--check", "-"], input=contents, capture_output=True).returncode == 0:
         return

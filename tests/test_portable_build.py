@@ -111,21 +111,22 @@ def test_linux_library_fallback_prefers_abi_name() -> None:
 
 
 @pytest.mark.parametrize("abi", ["0", "1", "2"])
-def test_linux_cuda_runtime_bundling_tracks_backend_soname(tmp_path, monkeypatch, abi) -> None:
+@pytest.mark.parametrize("runtime_name", ["libcudart.so.12", "libnccl.so.2"])
+def test_linux_cuda_runtime_bundling_tracks_backend_soname(tmp_path, monkeypatch, abi, runtime_name) -> None:
     package = tmp_path / "package"
     toolkit = tmp_path / "toolkit"
     package.mkdir()
     toolkit.mkdir()
     backend = package / f"libggml-cuda.so.{abi}"
     backend.touch()
-    runtime = toolkit / "libcudart.so.12"
+    runtime = toolkit / runtime_name
     runtime.write_bytes(b"redistributable-runtime")
     calls = []
 
     def inspect(args, **kwargs):
         calls.append((args, kwargs))
         return SimpleNamespace(returncode=0, stderr="", stdout=(
-            f"libcudart.so.12 => {runtime} (0x123)\n"
+            f"{runtime_name} => {runtime} (0x123)\n"
             "libcuda.so.1 => not found\n"
         ))
 
@@ -139,17 +140,18 @@ def test_linux_cuda_runtime_bundling_tracks_backend_soname(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("failure", ["missing", "ambiguous", "inspection", "unresolved", "copy"])
-def test_linux_cuda_runtime_bundling_rejects_incomplete_packages(tmp_path, monkeypatch, failure) -> None:
+@pytest.mark.parametrize("runtime_name", ["libcublas.so.12", "libnccl.so.2"])
+def test_linux_cuda_runtime_bundling_rejects_incomplete_packages(tmp_path, monkeypatch, failure, runtime_name) -> None:
     package = tmp_path / "package"
     package.mkdir()
     if failure != "missing":
         (package / "libggml-cuda.so.1").touch()
     if failure == "ambiguous":
         (package / "libggml-cuda.so.0").touch()
-    runtime = tmp_path / "libcublas.so.12"
+    runtime = tmp_path / runtime_name
     runtime.touch()
     result = SimpleNamespace(returncode=1 if failure == "inspection" else 0, stderr="",
-                             stdout="libcublas.so.12 => " + (
+                             stdout=runtime_name + " => " + (
                                  "not found" if failure == "unresolved" else str(runtime)))
     monkeypatch.setattr("scripts.build_llama_cpp._linux_cuda_library_dirs", lambda: [])
     monkeypatch.setattr("scripts.build_llama_cpp.subprocess.run", lambda *a, **k: result)

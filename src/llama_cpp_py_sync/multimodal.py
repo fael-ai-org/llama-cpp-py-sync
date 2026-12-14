@@ -296,6 +296,24 @@ class MultimodalChunk:
         self._prompt._ensure_open()
         return self._prompt._context.encode_chunk_embeddings(self)
 
+    def decoder_positions(self, start: int) -> tuple[tuple[int, ...], ...]:
+        """Native input positions: text/linear rows, or image [t, y, x, z].
+
+        Advance the next chunk by ``n_pos``, which can differ from n_tokens.
+        """
+        self._prompt._ensure_open()
+        if type(start) is not int or not 0 <= start < 2**31 - self.n_pos:
+            raise ValueError("Invalid multimodal start position")
+        if self.type not in {"text", "image"}:
+            raise MultimodalError("Decoder positions require text or image chunks")
+        if self.type == "text" or not self._prompt._lib.mtmd_decode_use_mrope(self._prompt._context._ctx):
+            return tuple((start + i,) for i in range(self.n_tokens))
+        count = self.n_tokens
+        positions = self._prompt._ffi.new("struct mtmd_decoder_pos[]", count)
+        image = self._prompt._lib.mtmd_input_chunk_get_tokens_image(self._pointer)
+        self._prompt._lib.mtmd_helper_image_get_decoder_pos(image, start, positions)
+        return tuple((int(p.t), int(p.y), int(p.x), int(p.z)) for p in positions)
+
 
 class MultimodalPrompt:
     """Owned tokenized chunks and bitmaps produced by ``mtmd_tokenize``."""
@@ -385,7 +403,6 @@ class MultimodalContext:
             raise MultimodalError("The Llama model must be open before creating MultimodalContext")
         self.model = model
         self._ffi = get_ffi()
-        self._lib = get_mtmd_lib()
         self._ctx = self._ffi.NULL
         self.limits = limits or MultimodalLimits()
         self.use_gpu = bool(use_gpu)
@@ -412,14 +429,16 @@ class MultimodalContext:
         self.device = (device if isinstance(device, str) or device is None else
             self._ffi.string(get_backend_base_lib().ggml_backend_dev_name(device_handle)).decode("utf-8", "strict"))
         self.projector_path = self._resolve_projector_path(model, projector_path, discover_projector)
+        # Text-only capability inspection does not require the optional media library.
+        self._lib = get_mtmd_lib()
         self._progress_callback = None
         self._closed = False
         self._progress_cancelled = False
 
         caps = self._lib.mtmd_get_cap_from_file(str(self.projector_path).encode("utf-8"))
-        if not bool(caps.inp_vision) and not bool(caps.inp_audio):
+        if not bool(caps.inp_vision) and not bool(caps.inp_audio) and not bool(caps.gen_audio):
             raise ProjectorCompatibilityError(
-                f"Projector {self.projector_path} does not provide supported media input or is corrupt"
+                f"Projector {self.projector_path} does not provide supported media input or output or is corrupt"
             )
 
         params = self._lib.mtmd_context_params_default()

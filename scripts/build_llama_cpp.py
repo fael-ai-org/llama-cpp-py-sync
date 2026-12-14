@@ -494,7 +494,7 @@ def _copy_linux_cuda_runtime_sos(package_dir: Path) -> int:
 
     # Keep this restricted to CUDA/NVIDIA user-mode libraries. The NVIDIA driver library
     # (libcuda.so.1) is provided by the host and must not be bundled.
-    wanted_prefixes = ("libcu", "libnv")
+    wanted_prefixes = ("libcu", "libnv", "libnccl.so")
     copied = 0
     seen: Set[str] = set()
 

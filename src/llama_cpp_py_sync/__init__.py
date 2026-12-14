@@ -7,6 +7,7 @@ synchronized with the latest llama.cpp releases without manual intervention.
 """
 
 from llama_cpp_py_sync._version import __llama_cpp_commit__, __llama_cpp_tag__, __version__
+from llama_cpp_py_sync.assistant import AssistantTarget, GemmaAssistant, VerifiedDraft
 from llama_cpp_py_sync.backends import (
     get_available_backends,
     get_backend_info,
@@ -25,6 +26,7 @@ from llama_cpp_py_sync.embeddings import (
 from llama_cpp_py_sync.llama import (
     GeneratedAudio,
     Llama,
+    NativeDecodeError,
     TranscriptionResult,
 )
 from llama_cpp_py_sync.multimodal import (
@@ -42,6 +44,10 @@ __all__ = [
     "__llama_cpp_commit__",
     "__llama_cpp_tag__",
     "Llama",
+    "NativeDecodeError",
+    "GemmaAssistant",
+    "AssistantTarget",
+    "VerifiedDraft",
     "GeneratedAudio",
     "TranscriptionResult",
     "MultimodalContext",

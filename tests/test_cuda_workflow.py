@@ -34,6 +34,8 @@ def test_linux_cuda_dependency_gate_discovers_soname_and_rejects_ldd_failure() -
     assert '"${#cuda_backends[@]}" -ne 1' in gate
     assert 'ldd "${cuda_backends[0]}"' in gate
     assert "libggml-cuda.so.0" not in gate
+    assert "-name 'libnccl.so*'" in gate
+    assert gate.count('|libnccl') == 2
     assert "|| true" not in gate.split('printf', 1)[0]
 
 

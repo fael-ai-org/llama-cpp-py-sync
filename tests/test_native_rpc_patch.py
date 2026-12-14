@@ -7,6 +7,10 @@ from scripts.apply_native_patches import apply
 from scripts.gen_bindings import generate_cdef
 
 
+
+
+
+
 def test_real_regeneration_uses_patched_vendor_headers(tmp_path):
     import sys
     root = Path(__file__).resolve().parents[1]
@@ -96,3 +100,27 @@ def test_failed_patch_check_prints_git_diagnostics(tmp_path, capfd):
     with pytest.raises(subprocess.CalledProcessError):
         apply(tmp_path)
     assert "ggml/include/ggml-rpc.h" in capfd.readouterr().err
+
+
+
+
+
+
+def test_generated_manifest_fingerprints_each_packaged_native_patch(tmp_path):
+    import hashlib
+    import json
+
+    from scripts.gen_bindings import generate_bindings_file
+
+    patches = tmp_path / "patches"
+    patches.mkdir()
+    expected = {}
+    for name, content in [("rpc-stream", b"rpc extension"),
+                          ("granite-swa-shared-expert", b"shared expert compatibility"),
+                          ("apertus-media", b"discrete media support")]:
+        (patches / (name + ".patch")).write_bytes(content)
+        expected[name] = hashlib.sha256(content).hexdigest()
+    output = tmp_path / "src/llama_cpp_py_sync/_cffi_bindings.py"
+    generate_bindings_file(tmp_path, tmp_path / "vendor", output, commit_sha="a" * 40)
+    manifest = json.loads(output.with_name("native_manifest.json").read_text())
+    assert {item["name"]: item["sha256"] for item in manifest["native_patches"]} == expected

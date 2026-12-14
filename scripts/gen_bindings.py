@@ -178,9 +178,10 @@ def preprocess_header(content: str) -> str:
     return content
 
 
-def extract_enums(content: str) -> List[str]:
+def extract_enums(content: str, constants: dict[str, str] | None = None) -> List[str]:
     """Extract enum definitions from header content."""
     enums: list[str] = []
+    known_names: set[str] = set()
 
     enum_pattern = r'enum\s+(\w+)\s*\{([^}]+)\}'
 
@@ -191,7 +192,7 @@ def extract_enums(content: str) -> List[str]:
         enum_def = f"enum {enum_name} {{\n"
 
         members: list[str] = []
-        for line in enum_body.split('\n'):
+        for line in re.sub(r'//[^\n]*', '', enum_body).split(','):
             line = line.strip()
             if line and not line.startswith('//'):
                 line = re.sub(r'//.*$', '', line).strip()
@@ -202,15 +203,20 @@ def extract_enums(content: str) -> List[str]:
                     if had_trailing_comma:
                         line = line.rstrip().rstrip(',').rstrip()
 
-                    # Prefer keeping simple numeric initializers (keeps constants correct)
-                    # but drop complex expressions/macros that CFFI can't evaluate.
+                    # CFFI evaluates integer expressions and enum aliases. Resolve
+                    # numeric header macros; never silently renumber an initializer.
                     m_init = re.match(r"^(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?P<rhs>[^,}]+)", line)
                     if m_init:
                         rhs = m_init.group("rhs").strip()
-                        if re.fullmatch(r"[-+]?(?:0x[0-9A-Fa-f]+|\d+)", rhs):
-                            line = f"{m_init.group('name')} = {rhs}"
-                        else:
-                            line = m_init.group("name")
+                        rhs = re.sub(r'\b[A-Za-z_][A-Za-z0-9_]*\b',
+                                     lambda match: (constants or {}).get(match[0], match[0]), rhs)
+                        unknown = set(re.findall(r'\b[A-Za-z_]\w*\b', rhs)) - known_names
+                        if unknown:
+                            raise ValueError('Unresolved enum initializer: ' + ', '.join(sorted(unknown)))
+                        line = f"{m_init.group('name')} = {rhs}"
+                    name = re.match(r'[A-Za-z_]\w*', line)
+                    if name:
+                        known_names.add(name[0])
                     # Always emit a comma; it's valid even on the last entry.
                     if not line.endswith(','):
                         line = line + ','
@@ -223,10 +229,10 @@ def extract_enums(content: str) -> List[str]:
     return enums
 
 
-def extract_enums_map(content: str) -> Dict[str, str]:
+def extract_enums_map(content: str, constants: dict[str, str] | None = None) -> Dict[str, str]:
     """Extract enum definitions keyed by enum name."""
     out: dict[str, str] = {}
-    for enum_def in extract_enums(content):
+    for enum_def in extract_enums(content, constants):
         m = re.match(r"^enum\s+([A-Za-z_][A-Za-z0-9_]*)\b", enum_def.strip())
         if m:
             out[m.group(1)] = enum_def
@@ -425,6 +431,24 @@ def generate_cdef(headers: dict) -> str:
     pycparser or a more robust C parser.
     """
     cdef_parts = []
+    constants = {}
+    ambiguous = set()
+    for path in headers.values():
+        if path is None or not Path(path).is_file():
+            continue
+        raw = Path(path).read_text(encoding='utf-8')
+        for name, value in re.findall(
+                r'^\s*#define\s+([A-Za-z_]\w*)\s+([-+]?(?:0x[0-9A-Fa-f]+|\d+))\s*(?://[^\n]*)?$',
+                raw, re.MULTILINE):
+            if name in ambiguous:
+                continue
+            if name in constants and constants[name] != value:
+                # Unrelated platform macros can differ across #if branches.
+                # Leave them unresolved; using one in an enum must fail closed.
+                constants.pop(name)
+                ambiguous.add(name)
+                continue
+            constants[name] = value
 
     prelude_typedef_names = {
         "llama_pos",
@@ -523,7 +547,7 @@ typedef void * ggml_opt_epoch_callback;
                     continue
                 with open(header_path, encoding="utf-8", errors="ignore") as f:
                     h_content = preprocess_header(f.read())
-                enums_map = extract_enums_map(h_content)
+                enums_map = extract_enums_map(h_content, constants)
                 for enum_name in sorted(missing_enum_names):
                     enum_def = enums_map.get(enum_name)
                     if enum_def and enum_def not in extra_enum_defs:
@@ -581,7 +605,7 @@ typedef void * ggml_opt_epoch_callback;
         if extra_typedefs:
             cdef_parts.append("\n".join(extra_typedefs))
 
-        enums = extract_enums(content)
+        enums = extract_enums(content, constants)
         if enums:
             cdef_parts.append("\n\n".join(enums))
 
@@ -623,7 +647,7 @@ typedef void * ggml_opt_epoch_callback;
             if filtered_typedefs:
                 cdef_parts.append("\n".join(filtered_typedefs))
 
-        enums = extract_enums(content)
+        enums = extract_enums(content, constants)
         if enums:
             cdef_parts.append("\n\n".join(enums))
 
@@ -651,7 +675,7 @@ typedef void * ggml_opt_epoch_callback;
             continue
         content = preprocess_header(path.read_text(encoding="utf-8"))
         if header_name == "ggml-backend.h":
-            cdef_parts.append(extract_enums_map(content)["ggml_backend_dev_type"])
+            cdef_parts.append(extract_enums_map(content, constants)["ggml_backend_dev_type"])
         if header_name == "ggml-rpc.h":
             cdef_parts.extend(re.findall(
                 r"^#define\s+(?:RPC_PROTO_\w+|GGML_RPC_MAX_SERVERS)\s+\d+[^\S\n]*$",
@@ -989,10 +1013,13 @@ def get_ffi():
             {"name": "miniaudio", "license": "Public Domain or MIT-0"},
         ],
     }
-    patch_path = project_root / "patches" / "rpc-stream.patch"
-    if patch_path.exists():
+    patch_paths = sorted((project_root / "patches").glob("*.patch"))
+    if patch_paths:
         import hashlib
-        manifest["native_patches"] = [{"name": "rpc-stream", "sha256": hashlib.sha256(patch_path.read_bytes()).hexdigest()}]
+        manifest["native_patches"] = [
+            {"name": patch.stem, "sha256": hashlib.sha256(patch.read_bytes()).hexdigest()}
+            for patch in patch_paths
+        ]
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     print(f"Generated bindings at: {output_path}")

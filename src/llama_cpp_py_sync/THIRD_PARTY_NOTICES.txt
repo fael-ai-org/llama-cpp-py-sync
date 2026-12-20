@@ -6,6 +6,9 @@ including llama.cpp and optional platform runtimes (see sections below).
 ---
 llama.cpp
 
+Includes the unmodified upstream scripts/chat_tts_norm.py Python reference.
+Its exact source revision and digest are recorded in tts_helper_provenance.json.
+
 MIT License
 
 Copyright (c) 2023-2026 The ggml authors

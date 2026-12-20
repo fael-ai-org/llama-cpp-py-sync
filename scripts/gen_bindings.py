@@ -1022,6 +1022,17 @@ def get_ffi():
         ]
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
+    # Reuse upstream's Python reference; never maintain a private phonemizer.
+    helper = vendor_path / "scripts" / "chat_tts_norm.py"
+    if helper.is_file():
+        import hashlib
+        data = helper.read_bytes()
+        (output_path.parent / "_upstream_tts_norm.py").write_bytes(data)
+        (output_path.parent / "tts_helper_provenance.json").write_text(json.dumps({
+            "llama_cpp_commit": commit_sha, "source": "scripts/chat_tts_norm.py",
+            "sha256": hashlib.sha256(data).hexdigest(), "license": "MIT",
+        }, indent=2) + "\n", encoding="utf-8")
+
     print(f"Generated bindings at: {output_path}")
 
 

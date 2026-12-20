@@ -53,7 +53,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+tts = ["Jinja2>=3.1.6"]
 dev = [
+    "Jinja2>=3.1.6",
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
     "black>=23.0.0",

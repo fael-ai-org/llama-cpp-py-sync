@@ -1,0 +1,2 @@
+# Preserve the upstream helper bytes recorded by tts_helper_provenance.json.
+src/llama_cpp_py_sync/_upstream_tts_norm.py -text

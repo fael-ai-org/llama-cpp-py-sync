@@ -473,6 +473,7 @@ class Llama:
         """Explicitly release model resources."""
         if getattr(self, '_assistant_heads', None):
             raise RuntimeError('Close paired assistants before closing their target')
+        self._tts_prompt_renderer = None
         if getattr(self, "_multimodal_context", None) is not None:
             self._multimodal_context.close()
             self._multimodal_context = None
@@ -1658,6 +1659,7 @@ class Llama:
         discover_projector: bool = True,
         language: str | None = None,
         speaker_reference: str | os.PathLike[str] | bytes | bytearray | memoryview | None = None,
+        voice: str | None = None,
         top_k: int = 40,
         top_p: float = 0.95,
         temperature: float = 0.8,
@@ -1678,6 +1680,10 @@ class Llama:
             raise ValueError("text must be a non-empty string")
         if language is not None and (not isinstance(language, str) or not language.strip()):
             raise ValueError("language must be a non-empty string")
+        if voice is not None and (not isinstance(voice, str) or not voice.strip() or len(voice) > 128):
+            raise ValueError("voice must be a bounded non-empty string")
+        if voice is not None and speaker_reference is not None:
+            raise ValueError("voice and speaker_reference cannot be used together")
         if top_k <= 0 or not 0.0 < top_p <= 1.0 or temperature < 0.0:
             raise ValueError("top_k, top_p, or temperature is outside its supported range")
         if max_frames <= 0:
@@ -1706,10 +1712,22 @@ class Llama:
             try:
                 if speaker_reference is not None:
                     speaker_bitmap = context.create_audio_bitmap(speaker_reference)
+                elif int(getattr(info, "n_voices", 0)) > 0:
+                    if voice is None:
+                        pointer = context._lib.mtmd_gen_audio_voice_name(context._ctx, 0)
+                        if pointer != context._ffi.NULL:
+                            voice = context._ffi.string(pointer).decode("utf-8")
+                    if not voice:
+                        raise ValueError("The audio model has no default voice")
+                    speaker_bitmap = context._lib.mtmd_gen_audio_get_voice(context._ctx, voice.encode("utf-8"))
+                    if speaker_bitmap == context._ffi.NULL:
+                        raise ValueError("The selected audio voice is unavailable")
+                from ._tts import prepare_prompt
+                prepared_text = prepare_prompt(self, context, text, language, voice)
                 helper = context._lib.mtmd_helper_gen_audio_init(self._ctx, context._ctx)
                 if helper == context._ffi.NULL:
                     raise RuntimeError("Could not initialize native audio generation")
-                prompt_bytes = text.encode("utf-8")
+                prompt_bytes = prepared_text.encode("utf-8")
                 prompt_buf = context._ffi.new("char[]", prompt_bytes)
                 language_buf = (
                     context._ffi.NULL

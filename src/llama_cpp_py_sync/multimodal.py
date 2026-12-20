@@ -557,7 +557,7 @@ class MultimodalContext:
             "embedding_capabilities": self.model._embedding_capabilities()
             if hasattr(self.model, "_embedding_capabilities")
             else {},
-            "generation_options": (["language", "speaker_reference", "top_k", "top_p", "seed", "max_frames", "output_format"] if supports_generation else []),
+            "generation_options": (["language", "voice", "speaker_reference", "top_k", "top_p", "seed", "max_frames", "output_format"] if supports_generation else []),
             "stt_capabilities": {
                 "audio_input": self.supports_audio,
             },

@@ -224,7 +224,9 @@ def test_audio_request_preserves_native_defaults_and_requested_temperature():
         mtmd_helper_gen_audio_free=Mock(),
     )
     context = SimpleNamespace(_ffi=ffi, _lib=native, _ctx=object())
-    model = SimpleNamespace(_ctx=object(), _clear_context_state=Mock(),
+    model = SimpleNamespace(_ctx=object(), _ffi=ffi, _model=object(),
+                            _lib=SimpleNamespace(llama_model_chat_template=lambda *_args: ffi.NULL),
+                            _clear_context_state=Mock(),
                             _configure_generation_sampler=Mock(), _set_abort_callback=Mock(),
                             _get_multimodal_context=Mock(return_value=context))
     with pytest.raises(ValueError, match="rejected the requested options"):

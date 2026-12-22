@@ -573,6 +573,13 @@ class MultimodalContext:
             "mrope": bool(self._lib.mtmd_decode_use_mrope(self._ctx)),
             "non_causal_decode": bool(self._lib.mtmd_decode_use_non_causal(self._ctx, self._ffi.NULL)),
             "input_audio": self.supports_audio,
+            "input_video": self.supports_video,
+            "video_capabilities": {
+                "native_helper": self.supports_video,
+                "external_decoder_required": True,
+                "soundtrack_analysis": False,
+                "task_quality_verified": False,
+            },
             "audio_generation": supports_generation,
             "audio_sample_rate": int(gen_info.sample_rate) if supports_generation else self.audio_sample_rate,
             "audio_model_variant": None if gen_info.model_variant == self._ffi.NULL else self._ffi.string(gen_info.model_variant).decode("utf-8", "replace"),
@@ -601,6 +608,19 @@ class MultimodalContext:
     def supports_audio(self) -> bool:
         self._ensure_open()
         return bool(self._lib.mtmd_support_audio(self._ctx))
+
+    @property
+    def supports_video(self) -> bool:
+        """Native video-helper input support, not temporal model quality.
+
+        External ffmpeg/ffprobe availability must still be verified at the
+        execution host (or supplied through the request's decoder directory).
+        The upstream helper is model-agnostic; this does not certify training
+        for temporal reasoning or advertise soundtrack analysis.
+        """
+        self._ensure_open()
+        helper = getattr(self._lib, "mtmd_helper_support_video", None)
+        return bool(self.supports_vision and callable(helper) and helper(self._ctx))
 
     @property
     def audio_sample_rate(self) -> int:

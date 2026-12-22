@@ -137,6 +137,23 @@ def test_native_decoder_cannot_exceed_its_reported_frame_budget():
     context._closed = True
 
 
+@pytest.mark.parametrize("vision,helper,expected", [
+    (True, True, True), (True, False, False), (False, True, False),
+])
+def test_native_video_readiness_requires_the_actual_helper(vision, helper, expected):
+    context, _ = _video_context()
+    context._lib.mtmd_support_vision = lambda _: vision
+    context._lib.mtmd_helper_support_video = lambda _: helper
+    assert context.supports_video is expected
+    context._closed = True
+
+
+def test_legacy_vision_library_does_not_imply_video_readiness():
+    context, _ = _video_context()
+    assert context.supports_video is False
+    context._closed = True
+
+
 @pytest.mark.parametrize('kind,mrope,expected', [
     (0, True, ((7,), (8,))), (1, False, ((7,), (8,))),
     (1, True, ((7, 9, 8, 0), (7, 10, 9, 0)))])

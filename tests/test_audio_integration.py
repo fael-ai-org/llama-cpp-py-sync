@@ -58,6 +58,9 @@ def test_upstream_media_description(modality):
                "model": Path(model_path).name, "projector": Path(projector).name}
     try:
         with Llama(model_path, n_ctx=8192, n_batch=512, n_gpu_layers=99) as model:
+            capabilities = model.get_capabilities(projector_path=projector)
+            assert capabilities["input_audio" if modality == "audio" else "input_video"] is True
+            receipt["input_capability"] = True
             output = getattr(model, "describe_" + modality)(
                 source, projector_path=projector, max_tokens=256, seed=42)
             receipt.update(text=output, input_info=dict(model.last_media_info))

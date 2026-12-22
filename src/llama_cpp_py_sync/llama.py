@@ -665,6 +665,7 @@ class Llama:
             "modalities": ["text"],
             "projector_path": None,
             "input_audio": False,
+            "input_video": False,
             "audio_generation": False,
             "supported_languages": self._native_audio_languages(),
             "preset_timbres": [],

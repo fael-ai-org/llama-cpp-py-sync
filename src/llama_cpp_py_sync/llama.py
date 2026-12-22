@@ -1105,10 +1105,13 @@ class Llama:
         max_tokens: int,
         stop_sequences: list[str] | None,
         cancel_callback: Callable[[], bool] | None = None,
+        generation_stats: dict[str, Any] | None = None,
     ) -> Iterator[str]:
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         pending = ""
         stops = list(stop_sequences or [])
+        stats = generation_stats if generation_stats is not None else {}
+        stats.update(finish_reason=None, output_tokens=0, complete=False)
         if any(not isinstance(value, str) or not value for value in stops):
             raise ValueError("Stop sequences must be nonempty strings")
 
@@ -1125,25 +1128,41 @@ class Llama:
                             break
             return (text[:-keep], text[-keep:], False) if keep else (text, "", False)
 
-        for _ in range(max_tokens):
-            if cancel_callback is not None and cancel_callback():
-                raise RuntimeError("Generation was cancelled")
+        try:
+            for _ in range(max_tokens):
+                if cancel_callback is not None and cancel_callback():
+                    stats["finish_reason"] = "cancelled"
+                    raise RuntimeError("Generation was cancelled")
 
-            new_token = self._sample_token()
-            if self._lib.llama_vocab_is_eog(self._vocab, new_token):
-                break
+                new_token = self._sample_token()
+                if self._lib.llama_vocab_is_eog(self._vocab, new_token):
+                    stats["finish_reason"] = "stop"
+                    break
 
-            pending += decoder.decode(self._token_to_bytes(new_token), final=False)
-            piece, pending, stopped = release(pending)
+                stats["output_tokens"] += 1  # Sampled output tokens, excluding EOG.
+                pending += decoder.decode(self._token_to_bytes(new_token), final=False)
+                piece, pending, stopped = release(pending)
+                if piece:
+                    yield piece
+                if stopped:
+                    stats.update(finish_reason="stop", complete=True)
+                    return
+                n_past = self._eval_tokens([new_token], n_past)
+            if stats["finish_reason"] is None:
+                stats["finish_reason"] = "length"
+            pending += decoder.decode(b"", final=True)
+            piece, _, _ = release(pending, final=True)
             if piece:
                 yield piece
-            if stopped:
-                return
-            n_past = self._eval_tokens([new_token], n_past)
-        pending += decoder.decode(b"", final=True)
-        piece, _, _ = release(pending, final=True)
-        if piece:
-            yield piece
+            stats["complete"] = stats["finish_reason"] == "stop"
+        except GeneratorExit:
+            stats.update(finish_reason="cancelled", complete=False)
+            raise
+        except BaseException:
+            if stats["finish_reason"] != "cancelled":
+                stats["finish_reason"] = "error"
+            stats["complete"] = False
+            raise
 
     def _format_chat_prompt(
         self,

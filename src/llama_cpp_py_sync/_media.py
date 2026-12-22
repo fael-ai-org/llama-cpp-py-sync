@@ -16,6 +16,9 @@ def describe_media(model, media: Any, *, modality: str, prompt: str | None = Non
     Video timestamps belong to the supplied clip; applications that crop must
     retain the source offset. Video soundtrack analysis is explicitly excluded.
     A streaming caller must close the iterator when abandoning a request.
+    ``model.last_media_info`` reports input provenance, ``finish_reason``
+    (stop/length/cancelled/error), ``output_tokens`` (sampled, excluding EOG)
+    and ``complete`` (true only for a normal stop). It never asserts quality.
     """
     from .multimodal import MultimodalCancelledError, _check_cancelled
 
@@ -34,12 +37,13 @@ def describe_media(model, media: Any, *, modality: str, prompt: str | None = Non
         "Use the supplied timestamps and state uncertainty. Audio was not analyzed.")
 
     def generate():
-        _check_cancelled(cancel_callback)
-        model.last_media_info = {}
-        model._clear_context_state()
-        model._configure_generation_sampler(temperature, top_k, top_p, 0.0, 1.0, 0, seed)
-        model._set_abort_callback(cancel_callback)
+        stats = model.last_media_info = {"modality": modality, "finish_reason": None,
+                                        "output_tokens": 0, "complete": False}
         try:
+            _check_cancelled(cancel_callback)
+            model._clear_context_state()
+            model._configure_generation_sampler(temperature, top_k, top_p, 0.0, 1.0, 0, seed)
+            model._set_abort_callback(cancel_callback)
             context = model._get_multimodal_context(projector_path,
                 discover_projector=discover_projector, use_gpu=projector_use_gpu,
                 device=projector_device, cancel_callback=cancel_callback)
@@ -58,13 +62,24 @@ def describe_media(model, media: Any, *, modality: str, prompt: str | None = Non
                 positions = int(context._lib.mtmd_helper_get_n_pos(tokenized._chunks))
                 if positions <= 0 or positions + max_tokens >= model._n_ctx:
                     raise ValueError("Description request exceeds the model context window")
-                model.last_media_info = dict(tokenized.media_info, input_positions=positions)
+                stats.update(tokenized.media_info, input_positions=positions)
                 n_past = context.evaluate_prompt(tokenized, cancel_callback=cancel_callback)
             if n_past + max_tokens >= model._n_ctx:
                 raise ValueError("Description request exceeds the model context window")
-            yield from model._generate_from_n_past(n_past, max_tokens, None, cancel_callback)
-        except RuntimeError as exc:
-            if cancel_callback is not None and cancel_callback():
+            yield from model._generate_from_n_past(n_past, max_tokens, None, cancel_callback,
+                                                  generation_stats=stats)
+        except GeneratorExit:
+            stats.update(finish_reason="cancelled", complete=False)
+            raise
+        except BaseException as exc:
+            cancelled = isinstance(exc, MultimodalCancelledError)
+            if cancel_callback is not None:
+                try:
+                    cancelled = cancelled or bool(cancel_callback())
+                except BaseException:
+                    cancelled = True
+            stats.update(finish_reason="cancelled" if cancelled else "error", complete=False)
+            if cancelled:
                 raise MultimodalCancelledError("Media description was cancelled") from exc
             raise
         finally:

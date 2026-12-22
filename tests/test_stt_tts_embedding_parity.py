@@ -30,10 +30,11 @@ def _description_model(*, positions=10, failure=False):
         tokenize_audio_prompt=lambda *args, **kwargs: Prompt(),
         tokenize_video_prompt=lambda *args, **kwargs: Prompt(),
         evaluate_prompt=lambda *args, **kwargs: calls.append("evaluated") or 10)
-    def generate(*args):
+    def generate(*args, **kwargs):
         if failure: raise RuntimeError("decode failed")
         yield "<asr_text>"
         yield "speech and tones"
+        kwargs["generation_stats"].update(finish_reason="stop", output_tokens=2, complete=True)
     model = SimpleNamespace(_n_ctx=128, _clear_context_state=lambda: calls.append("clear"),
         _configure_generation_sampler=lambda *args: None,
         _set_abort_callback=lambda value: calls.append(("abort", value)),
@@ -52,6 +53,9 @@ def test_media_descriptions_preserve_raw_text_and_close_prompts(method):
     assert calls.index("prompt_closed") < len(calls) - 1
     assert "evaluated" in calls
     assert model.last_media_info["input_positions"] == 10
+    assert model.last_media_info["complete"] is True
+    assert model.last_media_info["finish_reason"] == "stop"
+    assert model.last_media_info["output_tokens"] == 2
 
 
 def test_description_checks_context_before_evaluation_and_releases_abort_callback():
@@ -60,6 +64,7 @@ def test_description_checks_context_before_evaluation_and_releases_abort_callbac
         Llama.describe_audio(model, b"audio", max_tokens=20)
     assert "evaluated" not in calls
     assert "prompt_closed" in calls and calls[-1] == ("abort", None)
+    assert model.last_media_info["complete"] is False
 
 
 def test_abandoned_description_stream_releases_generation_callback():
@@ -68,6 +73,7 @@ def test_abandoned_description_stream_releases_generation_callback():
     assert next(output) == "<asr_text>"
     output.close()
     assert "prompt_closed" in calls and calls[-1] == ("abort", None)
+    assert model.last_media_info["finish_reason"] == "cancelled"
 
 
 def test_description_decode_failure_releases_generation_callback():
@@ -75,6 +81,16 @@ def test_description_decode_failure_releases_generation_callback():
     with pytest.raises(RuntimeError, match="decode"):
         Llama.describe_audio(model, b"audio", max_tokens=20)
     assert "prompt_closed" in calls and calls[-1] == ("abort", None)
+
+
+@pytest.mark.parametrize("budget,expected", [(1, "length"), (3, "stop")])
+def test_native_description_counts_tokens_and_distinguishes_eog_from_limit(budget, expected):
+    from .test_generation_text_boundaries import fake_model
+    model = fake_model([b"one", b"two"])
+    stats = {}
+    list(model._generate_from_n_past(0, budget, None, generation_stats=stats))
+    assert stats == {"finish_reason": expected, "output_tokens": min(budget, 2),
+                     "complete": expected == "stop"}
 
 
 def test_upstream_embedding_controls_are_present_in_the_generated_cdef():

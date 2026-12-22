@@ -41,3 +41,23 @@ def test_upstream_tts_model():
         )
         assert result.data
         assert result.sample_rate > 0
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("modality", ["audio", "video"])
+def test_upstream_media_description(modality):
+    """Native execution check; task factuality is assessed by the fixture owner."""
+    prefix = "LLAMA_TEST_MEDIA_" + modality.upper()
+    paths = [os.environ.get(prefix + suffix) for suffix in ("_MODEL", "_PROJECTOR", "_INPUT")]
+    if not all(paths):
+        pytest.skip("set " + prefix + "_{MODEL,PROJECTOR,INPUT} for a native description check")
+    model_path, projector, source = paths
+    with Llama(model_path, n_ctx=8192, n_batch=512, n_gpu_layers=99) as model:
+        output = getattr(model, "describe_" + modality)(
+            source, projector_path=projector, max_tokens=256, seed=42)
+        assert output.strip()
+        assert model.last_media_info["input_positions"] > 0
+        if modality == "video":
+            assert model.last_media_info["native_video"] is True
+            assert model.last_media_info["decoded_frames"] > 1
+            assert model.last_media_info["timestamp_text"]

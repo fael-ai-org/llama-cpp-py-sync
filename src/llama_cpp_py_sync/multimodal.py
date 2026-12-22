@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
+import math
 import os
 import re
 import struct
@@ -40,6 +42,10 @@ class AudioValidationError(MultimodalError, ValueError):
     """Raised when an audio payload violates the multimodal input contract."""
 
 
+class VideoValidationError(MultimodalError, ValueError):
+    """Raised when a video payload violates the bounded input contract."""
+
+
 class MultimodalCancelledError(MultimodalError):
     """Raised when a caller cancels multimodal preprocessing or generation."""
 
@@ -58,6 +64,10 @@ class MultimodalLimits:
     max_height: int = 8192
     max_total_pixels: int = 64 * 1024 * 1024
     max_audio_bytes: int = 256 * 1024 * 1024
+    max_audio_seconds: int = 120
+    max_video_bytes: int = 64 * 1024 * 1024
+    max_video_seconds: int = 30
+    max_video_frames: int = 16
 
     def __post_init__(self) -> None:
         for name in (
@@ -68,6 +78,10 @@ class MultimodalLimits:
             "max_height",
             "max_total_pixels",
             "max_audio_bytes",
+            "max_audio_seconds",
+            "max_video_bytes",
+            "max_video_seconds",
+            "max_video_frames",
         ):
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
@@ -318,12 +332,17 @@ class MultimodalChunk:
 class MultimodalPrompt:
     """Owned tokenized chunks and bitmaps produced by ``mtmd_tokenize``."""
 
-    def __init__(self, context: MultimodalContext, chunks: Any, bitmaps: list[Any]):
+    def __init__(self, context: MultimodalContext, chunks: Any, bitmaps: list[Any],
+                 *, video_contexts: Sequence[Any] = (), keepalive: Sequence[Any] = (),
+                 media_info: Mapping[str, Any] | None = None):
         self._context = context
         self._ffi = context._ffi
         self._lib = context._lib
         self._chunks = chunks
         self._bitmaps = bitmaps
+        self._video_contexts = list(video_contexts)
+        self._keepalive = list(keepalive)
+        self.media_info = media_info if media_info is not None else {}
         self._closed = False
 
     def _ensure_open(self) -> None:
@@ -351,8 +370,12 @@ class MultimodalPrompt:
         for bitmap in self._bitmaps:
             if bitmap != self._ffi.NULL:
                 self._lib.mtmd_bitmap_free(bitmap)
+        for video in self._video_contexts:
+            self._lib.mtmd_helper_video_free(video)
         self._chunks = self._ffi.NULL
         self._bitmaps.clear()
+        self._video_contexts.clear()
+        self._keepalive.clear()
 
     def __enter__(self) -> MultimodalPrompt:
         self._ensure_open()
@@ -697,6 +720,147 @@ class MultimodalContext:
             self._lib.mtmd_input_chunks_free(chunks)
             self._lib.mtmd_bitmap_free(bitmap)
             raise
+
+    def _timed_media_input(self, media: Any, modality: str, options: Any) -> tuple[bytes, dict[str, Any]]:
+        """Inspect bounded encoded input without introducing a Python codec."""
+        self._ensure_open()
+        limit = getattr(self.limits, f"max_{modality}_bytes")
+        error = AudioValidationError if modality == "audio" else VideoValidationError
+        if isinstance(media, (str, os.PathLike)):
+            path = Path(media)
+            if not path.is_file():
+                raise error("Media input must be a readable local file")
+            with path.open("rb") as source:
+                raw = source.read(limit + 1)
+        elif isinstance(media, (bytes, bytearray, memoryview)):
+            if (media.nbytes if isinstance(media, memoryview) else len(media)) > limit:
+                raise error("Encoded media exceeds the byte limit")
+            raw = bytes(media)
+        else:
+            raise TypeError("Media input must be a local path or encoded bytes")
+        if not raw or len(raw) > limit:
+            raise error("Encoded media is empty or exceeds the byte limit")
+        buffer = self._ffi.new("unsigned char[]", raw)
+        metadata = self._ffi.new("struct mtmd_helper_media_meta *")
+        if self._lib.mtmd_helper_get_media_meta(buffer, len(raw), options, metadata) != 0:
+            raise error("Native media inspection failed")
+        expected = 2 if modality == "audio" else 3
+        seconds = float(metadata.duration)
+        if (int(metadata.type) != expected or not math.isfinite(seconds) or seconds <= 0
+                or seconds > getattr(self.limits, f"max_{modality}_seconds")):
+            raise error("Media type or duration is outside the configured limit")
+        info = {"modality": modality, "duration_seconds": seconds,
+                "source_sha256": hashlib.sha256(raw).hexdigest()}
+        if modality == "video":
+            width, height = int(metadata.width), int(metadata.height)
+            if not 0 < width <= self.limits.max_width or not 0 < height <= self.limits.max_height:
+                raise error("Video dimensions exceed the configured limit")
+            info.update(width=width, height=height, source_frames=int(metadata.n_frames),
+                        audio_track="NOT_ANALYZED")
+        return raw, info
+
+    def tokenize_video_prompt(self, text: str, video: Any, *, fps: float = 1.0,
+                              ffmpeg_bin_dir: str | os.PathLike[str] | None = None,
+                              cancel_callback: CancellationCallback | None = None) -> MultimodalPrompt:
+        """Use upstream video formatting/decoding, not independent still images.
+
+        The native helper requires an available decoder and ffmpeg/ffprobe.
+        Soundtracks are deliberately excluded; this method makes no audiovisual
+        claim. Timestamps refer to the supplied clip, including a caller's crop.
+        """
+        self._ensure_open()
+        if not self.supports_vision:
+            raise ProjectorCompatibilityError("The projector does not accept video frames")
+        if (type(fps) not in (int, float) or not math.isfinite(fps) or not 0 < fps <= 4
+                or not isinstance(text, str) or text.count(self.marker) != 1):
+            raise VideoValidationError("Use a bounded frame rate and exactly one media marker")
+        _check_cancelled(cancel_callback)
+        options = self._mtmd_helper_init_opt()
+        options.video_params.fps_target = fps
+        options.video_params.no_soundtrack = True
+        options.video_params.timestamp_interval_ms = max(1, round(1000 / fps))
+        directory = None
+        if ffmpeg_bin_dir is not None:
+            path = Path(ffmpeg_bin_dir).resolve(strict=True)
+            if not path.is_dir():
+                raise VideoValidationError("Decoder location must be a directory")
+            directory = self._ffi.new("char[]", os.fsencode(path))
+            options.video_params.ffmpeg_bin_dir = directory
+        raw, info = self._timed_media_input(video, "video", options)
+        requested_frames = math.ceil(info["duration_seconds"] * fps)
+        if (requested_frames > self.limits.max_video_frames
+                or requested_frames * info["width"] * info["height"] > self.limits.max_total_pixels):
+            raise VideoValidationError("Requested video exceeds the frame limit")
+        buffer = self._ffi.new("unsigned char[]", raw)
+        decoder = self._lib.mtmd_helper_video_init_from_buf(
+            self._ctx, buffer, len(raw), options.video_params)
+        if decoder == self._ffi.NULL:
+            raise VideoValidationError("Native video decoder is unavailable or rejected the clip")
+        bitmap = chunks = self._ffi.NULL
+        failures: list[BaseException] = []
+        info.update(decoded_frames=0, native_video=True, timestamp_text=[],
+                    requested_fps=float(fps))
+        try:
+            native_info = self._lib.mtmd_helper_video_get_info(decoder)
+            if (not 0 < native_info.n_frames <= self.limits.max_video_frames
+                    or not 0 < native_info.width <= self.limits.max_width
+                    or not 0 < native_info.height <= self.limits.max_height
+                    or native_info.width * native_info.height * native_info.n_frames > self.limits.max_total_pixels):
+                raise VideoValidationError("Native video configuration exceeds its allocation limit")
+            info.update(native_frames=int(native_info.n_frames), native_fps=float(native_info.fps))
+            native_decoder = decoder
+
+            @self._ffi.callback("mtmd_bitmap_lazy_callback")
+            def read_frame(index, user_data, out_bitmap, out_text):
+                try:
+                    _check_cancelled(cancel_callback)
+                    status = self._lib.mtmd_helper_video_read_next(native_decoder, out_bitmap, out_text)
+                    if status == 0 and out_bitmap[0] != self._ffi.NULL:
+                        info["decoded_frames"] += 1
+                        if info["decoded_frames"] > self.limits.max_video_frames:
+                            self._lib.mtmd_bitmap_free(out_bitmap[0])
+                            out_bitmap[0] = self._ffi.NULL
+                            raise VideoValidationError("Native video exceeds the frame limit")
+                    if status == 0 and out_text[0] != self._ffi.NULL:
+                        # The native tokenizer owns/frees this allocation. Copy
+                        # only bounded provenance; never free it with Python's CRT.
+                        info["timestamp_text"].append(self._ffi.string(out_text[0], 256).decode("utf-8"))
+                    return status
+                except BaseException as exc:
+                    failures.append(exc)
+                    return -2
+
+            identifier = ("video-" + info["source_sha256"]).encode("ascii")
+            bitmap = self._lib.mtmd_bitmap_init_lazy(self._ctx, identifier, self._ffi.NULL, read_frame)
+            if bitmap == self._ffi.NULL:
+                raise MultimodalError("Could not allocate the native video bitmap")
+            self._lib.mtmd_bitmap_set_is_video(bitmap, True)
+            chunks = self._lib.mtmd_input_chunks_init()
+            if chunks == self._ffi.NULL:
+                raise MultimodalError("Could not allocate video chunks")
+            encoded = text.encode("utf-8")
+            content = self._ffi.new("char[]", encoded)
+            input_text = self._ffi.new("mtmd_input_text *")
+            input_text.text, input_text.text_len = content, len(encoded)
+            input_text.add_special = input_text.parse_special = True
+            bitmaps = self._ffi.new("const mtmd_bitmap *[]", [bitmap])
+            status = self._lib.mtmd_tokenize(self._ctx, chunks, input_text, bitmaps, 1)
+            if failures:
+                raise failures[0]
+            if status != 0 or not info["decoded_frames"]:
+                raise MultimodalError("Native video tokenization failed or decoded no frames")
+            _check_cancelled(cancel_callback)
+            result = MultimodalPrompt(self, chunks, [bitmap], video_contexts=[decoder],
+                                     keepalive=[read_frame, directory], media_info=info)
+            chunks = bitmap = decoder = self._ffi.NULL
+            return result
+        finally:
+            if chunks != self._ffi.NULL:
+                self._lib.mtmd_input_chunks_free(chunks)
+            if bitmap != self._ffi.NULL:
+                self._lib.mtmd_bitmap_free(bitmap)
+            if decoder != self._ffi.NULL:
+                self._lib.mtmd_helper_video_free(decoder)
 
     def load_image_file(self, path: str | os.PathLike[str]) -> Any:
         """Load a local PNG/JPEG file after applying the same limits as byte input."""

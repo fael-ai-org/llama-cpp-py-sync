@@ -1523,6 +1523,27 @@ class Llama:
         """Explicit alias for :meth:`create_chat_completion` with multimodal messages."""
         return self.create_chat_completion(messages, **kwargs)
 
+    def describe_audio(self, audio, **generation_options) -> str | Iterator[str]:
+        """Describe speech and other sounds with the loaded audio-language model.
+
+        Accepts the generation/projector controls of ``_media.describe_media``;
+        ``stream=True`` returns raw text pieces without ASR postprocessing.
+        Task quality depends on the selected model and is not guaranteed by
+        successful decoding. Input is local encoded audio, never a remote URL.
+        """
+        from ._media import describe_media
+        return describe_media(self, audio, modality="audio", **generation_options)
+
+    def describe_video(self, video, **generation_options) -> str | Iterator[str]:
+        """Describe a bounded clip using native video templates and timestamps.
+
+        ``fps`` selects the requested sampling rate, subject to upstream model
+        configuration. ``ffmpeg_bin_dir`` may select an existing decoder folder.
+        No decoder is downloaded, and the soundtrack is not analyzed.
+        """
+        from ._media import describe_media
+        return describe_media(self, video, modality="video", **generation_options)
+
     def transcribe(
         self,
         audio: str | os.PathLike[str] | bytes | bytearray | memoryview,

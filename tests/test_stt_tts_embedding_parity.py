@@ -15,6 +15,68 @@ from llama_cpp_py_sync.llama import (
 )
 
 
+def _description_model(*, positions=10, failure=False):
+    from types import SimpleNamespace
+    calls = []
+    class Prompt:
+        media_info = {"native_video": True}
+        _chunks = 1
+        def __enter__(self): return self
+        def __exit__(self, *args): calls.append("prompt_closed")
+    context = SimpleNamespace(marker="<media>",
+        _lib=SimpleNamespace(mtmd_helper_get_n_pos=lambda _: positions),
+        _mtmd_helper_init_opt=lambda: None,
+        _timed_media_input=lambda *args: (b"audio", {"modality": "audio"}),
+        tokenize_audio_prompt=lambda *args, **kwargs: Prompt(),
+        tokenize_video_prompt=lambda *args, **kwargs: Prompt(),
+        evaluate_prompt=lambda *args, **kwargs: calls.append("evaluated") or 10)
+    def generate(*args):
+        if failure: raise RuntimeError("decode failed")
+        yield "<asr_text>"
+        yield "speech and tones"
+    model = SimpleNamespace(_n_ctx=128, _clear_context_state=lambda: calls.append("clear"),
+        _configure_generation_sampler=lambda *args: None,
+        _set_abort_callback=lambda value: calls.append(("abort", value)),
+        _get_multimodal_context=lambda *args, **kwargs: context,
+        _format_chat_prompt=lambda messages, _: (messages[0]["content"], []),
+        _generate_from_n_past=generate)
+    return model, calls
+
+
+@pytest.mark.parametrize("method", [Llama.describe_audio, Llama.describe_video])
+def test_media_descriptions_preserve_raw_text_and_close_prompts(method):
+    model, calls = _description_model()
+    result = method(model, b"media", max_tokens=20)
+    assert result == "<asr_text>speech and tones"  # Never apply transcription cleanup.
+    assert calls[-1] == ("abort", None)
+    assert calls.index("prompt_closed") < len(calls) - 1
+    assert "evaluated" in calls
+    assert model.last_media_info["input_positions"] == 10
+
+
+def test_description_checks_context_before_evaluation_and_releases_abort_callback():
+    model, calls = _description_model(positions=120)
+    with pytest.raises(ValueError, match="context"):
+        Llama.describe_audio(model, b"audio", max_tokens=20)
+    assert "evaluated" not in calls
+    assert "prompt_closed" in calls and calls[-1] == ("abort", None)
+
+
+def test_abandoned_description_stream_releases_generation_callback():
+    model, calls = _description_model()
+    output = Llama.describe_video(model, b"video", max_tokens=20, stream=True)
+    assert next(output) == "<asr_text>"
+    output.close()
+    assert "prompt_closed" in calls and calls[-1] == ("abort", None)
+
+
+def test_description_decode_failure_releases_generation_callback():
+    model, calls = _description_model(failure=True)
+    with pytest.raises(RuntimeError, match="decode"):
+        Llama.describe_audio(model, b"audio", max_tokens=20)
+    assert "prompt_closed" in calls and calls[-1] == ("abort", None)
+
+
 def test_upstream_embedding_controls_are_present_in_the_generated_cdef():
     bindings = __import__(
         "llama_cpp_py_sync._cffi_bindings", fromlist=["_LLAMA_H_CDEF"]

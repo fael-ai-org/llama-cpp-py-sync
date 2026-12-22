@@ -19,6 +19,124 @@ PNG_1X1 = base64.b64decode(
 )
 
 
+def _video_context(*, frames=3, fail=False, duration=3):
+    from llama_cpp_py_sync.multimodal import MultimodalContext
+    native = SimpleNamespace(callback=None, closed=[], buffers=[], index=0)
+    def metadata(buf, size, options, out):
+        out.type, out.duration, out.width, out.height, out.n_frames = 3, duration, 160, 120, 12
+        return 0
+    def lazy(ctx, identifier, data, callback):
+        native.callback = callback
+        return ffi.cast("mtmd_bitmap *", 3)
+    def read(video, bitmap, text):
+        bitmap[0], text[0] = ffi.NULL, ffi.NULL
+        if native.index >= frames * 2:
+            return -1
+        if native.index % 2:
+            bitmap[0] = ffi.cast("mtmd_bitmap *", 20 + native.index)
+        else:
+            buffer = ffi.new("char[]", f"[{native.index // 2}m0.00s]".encode())
+            native.buffers.append(buffer)
+            text[0] = buffer
+        native.index += 1
+        return 0
+    def tokenize(ctx, chunks, text, bitmaps, count):
+        assert count == 1
+        for i in range(frames * 2 + 1):
+            bitmap, timestamp = ffi.new("mtmd_bitmap **"), ffi.new("char **")
+            status = native.callback(i, ffi.NULL, bitmap, timestamp)
+            if status < 0:
+                return 0 if status == -1 else 7
+            if bitmap[0] != ffi.NULL:
+                native.closed.append(("decoded_frame", bitmap[0]))
+            if fail:
+                return 7
+        raise AssertionError("callback did not terminate")
+    lib = SimpleNamespace(
+        mtmd_support_vision=lambda _: True, mtmd_get_marker=lambda _: ffi.new("char[]", b"<media>"),
+        mtmd_helper_init_opt_default=lambda: ffi.new("struct mtmd_helper_init_opt *")[0],
+        mtmd_helper_get_media_meta=metadata,
+        mtmd_helper_video_init_from_buf=lambda *args: ffi.cast("mtmd_helper_video *", 2),
+        mtmd_helper_video_get_info=lambda _: SimpleNamespace(n_frames=min(frames, 3), width=160, height=120, fps=1),
+        mtmd_helper_video_read_next=read, mtmd_bitmap_init_lazy=lazy,
+        mtmd_bitmap_set_is_video=lambda bitmap, value: setattr(native, "is_video", value),
+        mtmd_input_chunks_init=lambda: ffi.cast("mtmd_input_chunks *", 4), mtmd_tokenize=tokenize,
+        mtmd_input_chunks_free=lambda value: native.closed.append(("chunks", value)),
+        mtmd_bitmap_free=lambda value: native.closed.append(("bitmap", value)),
+        mtmd_helper_video_free=lambda value: native.closed.append(("video", value)),
+    )
+    context = object.__new__(MultimodalContext)
+    context._ffi, context._lib = ffi, lib
+    context._ctx, context._closed = ffi.cast("mtmd_context *", 1), False
+    context.limits = MultimodalLimits()
+    # This focused double exercises the C callback and ownership, not projector loading.
+    context._progress_callback = None
+    return context, native
+
+
+def test_native_video_callback_keeps_timestamps_and_retires_each_owner_once():
+    context, native = _video_context()
+    prompt = context.tokenize_video_prompt("Describe <media>", b"encoded video")
+    assert native.is_video is True
+    assert prompt.media_info["decoded_frames"] == 3
+    assert prompt.media_info["timestamp_text"] == ["[0m0.00s]", "[1m0.00s]", "[2m0.00s]"]
+    assert prompt.media_info["audio_track"] == "NOT_ANALYZED"
+    assert not any(kind in {"chunks", "bitmap", "video"} for kind, _ in native.closed)
+    prompt.close()
+    prompt.close()
+    assert [kind for kind, _ in native.closed].count("video") == 1
+    assert [kind for kind, _ in native.closed].count("chunks") == 1
+    assert [kind for kind, _ in native.closed].count("bitmap") == 1
+    context._closed = True
+
+
+@pytest.mark.parametrize("cancelled,fail", [(True, False), (False, True)])
+def test_video_failure_and_callback_cancellation_release_native_handles(cancelled, fail):
+    from llama_cpp_py_sync.multimodal import MultimodalCancelledError, MultimodalError
+    context, native = _video_context(fail=fail)
+    def cancel():
+        return cancelled and native.callback is not None
+    error = MultimodalCancelledError if cancelled else MultimodalError
+    with pytest.raises(error):
+        context.tokenize_video_prompt("Describe <media>", b"encoded video", cancel_callback=cancel)
+    assert [kind for kind, _ in native.closed].count("video") == 1
+    assert [kind for kind, _ in native.closed].count("bitmap") == 1
+    assert [kind for kind, _ in native.closed].count("chunks") == 1
+    context._closed = True
+
+
+@pytest.mark.parametrize("fps", [0, -1, True, float("nan"), float("inf"), 5])
+def test_video_rejects_unbounded_frame_rates_before_native_decode(fps):
+    from llama_cpp_py_sync.multimodal import VideoValidationError
+    context, native = _video_context()
+    with pytest.raises(VideoValidationError):
+        context.tokenize_video_prompt("Describe <media>", b"encoded video", fps=fps)
+    assert native.callback is None
+    context._closed = True
+
+
+def test_video_duration_and_frame_limits_are_not_silent_truncation():
+    from llama_cpp_py_sync.multimodal import VideoValidationError
+    context, native = _video_context(duration=31)
+    with pytest.raises(VideoValidationError):
+        context.tokenize_video_prompt("Describe <media>", b"encoded video")
+    assert native.callback is None
+    context._closed = True
+
+
+def test_native_decoder_cannot_exceed_its_reported_frame_budget():
+    from llama_cpp_py_sync.multimodal import VideoValidationError
+    context, native = _video_context(frames=3)
+    context.limits = MultimodalLimits(max_video_frames=2)
+    context._lib.mtmd_helper_video_get_info = lambda _: SimpleNamespace(n_frames=2, width=160, height=120, fps=.5)
+    with pytest.raises(VideoValidationError, match="frame limit"):
+        context.tokenize_video_prompt("Describe <media>", b"encoded video", fps=.5)
+    assert [kind for kind, _ in native.closed].count("video") == 1
+    assert [kind for kind, _ in native.closed].count("chunks") == 1
+    assert [kind for kind, _ in native.closed].count("bitmap") == 2  # Rejected frame and owned lazy bitmap.
+    context._closed = True
+
+
 @pytest.mark.parametrize('kind,mrope,expected', [
     (0, True, ((7,), (8,))), (1, False, ((7,), (8,))),
     (1, True, ((7, 9, 8, 0), (7, 10, 9, 0)))])

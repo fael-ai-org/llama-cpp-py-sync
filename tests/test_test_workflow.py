@@ -36,3 +36,12 @@ def test_runner_overrides_preserve_every_configured_os_python_pair():
         runner = matches[0]["runner"] if matches else platform
         expected = "ubuntu-22.04" if platform == "ubuntu-latest" and version in ("3.8", "3.9") else platform
         assert runner == expected
+
+
+def test_test_job_installs_declared_template_dependencies():
+    root = Path(__file__).resolve().parents[1]
+    workflow = (root / ".github/workflows/test.yml").read_text(encoding="utf-8")
+    job = workflow.split("\n  test:\n", 1)[1]
+    install, tests = job.split("      - name: Run tests", 1)
+    assert 'pip install -e ".[tts]"' in install
+    assert "pytest tests/" in tests

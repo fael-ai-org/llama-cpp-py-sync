@@ -42,6 +42,10 @@ def test_upstream_helper_matches_recorded_source_and_native_pin():
     root = Path(__file__).parents[1] / 'src/llama_cpp_py_sync'
     provenance = json.loads((root / 'tts_helper_provenance.json').read_text())
     assert hashlib.sha256((root / '_upstream_tts_norm.py').read_bytes()).hexdigest() == provenance['sha256']
+    source = root.parents[1] / 'vendor/llama.cpp/scripts/chat_tts_norm.py'
+    if source.is_file():
+        original = source.read_bytes().replace(b'\r\n', b'\n')
+        assert hashlib.sha256(original).hexdigest() == provenance['upstream_sha256']
     assert provenance['llama_cpp_commit'] == json.loads((root / 'native_manifest.json').read_text())['llama_cpp_commit']
 
 

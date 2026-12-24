@@ -1,6 +1,7 @@
 {
   "llama_cpp_commit": "1579b02545274244eb159d204218d8dfab37baf0",
   "source": "scripts/chat_tts_norm.py",
-  "sha256": "c029e1ac89a5625db11a8ad7976c07baf9d560bc177a7b12105ad5fa8cb56339",
+  "upstream_sha256": "c029e1ac89a5625db11a8ad7976c07baf9d560bc177a7b12105ad5fa8cb56339",
+  "sha256": "9987f7335f5ed8481f31072831c824c3085a742fcf572c041bcfa721495a0d83",
   "license": "MIT"
 }

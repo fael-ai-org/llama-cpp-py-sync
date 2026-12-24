@@ -161,6 +161,8 @@ jobs:
             src/llama_cpp_py_sync/_cffi_bindings.py
             src/llama_cpp_py_sync/_version.py
             src/llama_cpp_py_sync/native_manifest.json
+            src/llama_cpp_py_sync/_upstream_tts_norm.py
+            src/llama_cpp_py_sync/tts_helper_provenance.json
           if-no-files-found: ignore
 
       - name: Commit changes
@@ -172,6 +174,8 @@ jobs:
           git add .llama_cpp_sync_state.json
           git add src/llama_cpp_py_sync/_cffi_bindings.py
           git add src/llama_cpp_py_sync/native_manifest.json
+          git add src/llama_cpp_py_sync/_upstream_tts_norm.py
+          git add src/llama_cpp_py_sync/tts_helper_provenance.json
           git add src/llama_cpp_py_sync/_version.py
           
           UPSTREAM_SHORT=$(echo "${{ steps.check.outputs.upstream_sha }}" | cut -c1-8)

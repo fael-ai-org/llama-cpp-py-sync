@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, List, Tuple
 
 # character classes, explicit codepoint ranges (keep in sync with common/chat-tts-norm.cpp)
 
@@ -446,7 +446,7 @@ class Pattern:
 
 
 # (rule index or -1, start, end, groups) with codepoint offsets
-Segment = tuple[int, int, int, list[tuple[int, int]]]
+Segment = Tuple[int, int, int, List[Tuple[int, int]]]
 
 
 def scan_segments(text: str, rules: list[Pattern]) -> list[Segment]:

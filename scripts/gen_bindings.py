@@ -178,7 +178,7 @@ def preprocess_header(content: str) -> str:
     return content
 
 
-def extract_enums(content: str, constants: dict[str, str] | None = None) -> List[str]:
+def extract_enums(content: str, constants: Optional[Dict[str, str]] = None) -> List[str]:
     """Extract enum definitions from header content."""
     enums: list[str] = []
     known_names: set[str] = set()
@@ -229,7 +229,7 @@ def extract_enums(content: str, constants: dict[str, str] | None = None) -> List
     return enums
 
 
-def extract_enums_map(content: str, constants: dict[str, str] | None = None) -> Dict[str, str]:
+def extract_enums_map(content: str, constants: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """Extract enum definitions keyed by enum name."""
     out: dict[str, str] = {}
     for enum_def in extract_enums(content, constants):
@@ -1026,10 +1026,20 @@ def get_ffi():
     helper = vendor_path / "scripts" / "chat_tts_norm.py"
     if helper.is_file():
         import hashlib
-        data = helper.read_bytes()
+        original = helper.read_bytes().replace(b"\r\n", b"\n")
+        # This alias is evaluated even with postponed annotations on Python 3.8.
+        alias = b"\nSegment = tuple[int, int, int, list[tuple[int, int]]]\n"
+        data = original
+        if alias in original:
+            imports = b"from typing import Any, Callable\n"
+            if imports not in original:
+                raise ValueError("Review the upstream TTS type imports for Python 3.8")
+            data = original.replace(imports, b"from typing import Any, Callable, List, Tuple\n")
+            data = data.replace(alias, b"\nSegment = Tuple[int, int, int, List[Tuple[int, int]]]\n")
         (output_path.parent / "_upstream_tts_norm.py").write_bytes(data)
         (output_path.parent / "tts_helper_provenance.json").write_text(json.dumps({
             "llama_cpp_commit": commit_sha, "source": "scripts/chat_tts_norm.py",
+            "upstream_sha256": hashlib.sha256(original).hexdigest(),
             "sha256": hashlib.sha256(data).hexdigest(), "license": "MIT",
         }, indent=2) + "\n", encoding="utf-8")
 

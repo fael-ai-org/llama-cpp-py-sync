@@ -87,7 +87,7 @@ def prepare_prompt(model, context, text, language, voice):
         for name in ("bos", "eos"):
             token = int(getattr(lib, "llama_vocab_" + name)(model._vocab))
             tokens[name + "_token"] = "" if token < 0 else _string(
-                ffi, lib.llama_token_get_text(model._vocab, token), 4096)
+                ffi, lib.llama_vocab_get_text(model._vocab, token), 4096)
         cached = (context, environment.from_string(template), tokens)
         model._tts_prompt_renderer = cached
     remaining = 1_000_000

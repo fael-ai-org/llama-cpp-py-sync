@@ -29,6 +29,15 @@ def fixture(template):
     return model, context
 
 
+def test_template_reads_nonnegative_special_tokens_from_the_vocabulary():
+    model, context = fixture("{{ bos_token }}{{ messages[0].content }}{{ eos_token }}")
+    tokens = [ffi.new("char[]", value) for value in (b"<s>", b"</s>")]
+    model._lib.llama_vocab_bos = lambda _: 0
+    model._lib.llama_vocab_eos = lambda _: 1
+    model._lib.llama_vocab_get_text = lambda vocab, token: tokens[token]
+    assert prepare_prompt(model, context, "Hello", "en-us", "af_heart") == "<s>Hello</s>"
+
+
 def test_upstream_helper_matches_recorded_source_and_native_pin():
     root = Path(__file__).parents[1] / 'src/llama_cpp_py_sync'
     provenance = json.loads((root / 'tts_helper_provenance.json').read_text())

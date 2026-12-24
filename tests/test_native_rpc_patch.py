@@ -65,6 +65,13 @@ def test_native_patch_applies_once_and_rejects_conflicting_sources(
         target = tmp_path / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(subprocess.check_output(["git", "show", "HEAD:" + path], cwd=vendor))
+    transport = tmp_path / paths[2]
+    old = b"impl(sockfd_t fd) : use_rdma(false), fd(fd) {}"
+    new = b"impl(sockfd_t fd, bool listen_side = false) : use_rdma(false), listen_side(listen_side), fd(fd) {}"
+    # Exercise both upstream constructor shapes on either pinned checkout.
+    data = transport.read_bytes()
+    assert old in data or new in data
+    transport.write_bytes(data.replace(old, new) if handshake_flags else data.replace(new, old))
     rpc_source = tmp_path / paths[-1]
     source = rpc_source.read_text(encoding="utf-8")
     source = source.replace("\n            switch (cmd) {", "\n        switch (cmd) {")
@@ -81,6 +88,7 @@ def test_native_patch_applies_once_and_rejects_conflicting_sources(
         source = source.replace("bool rpc_dispatcher::start(", "void rpc_dispatcher::start(")
     rpc_source.write_bytes(source.encode("utf-8"))
     apply(tmp_path)
+    assert (b"listen_side(false), fd((sockfd_t)-1)" in transport.read_bytes()) == handshake_flags
     expected_handshake = "negotiate_hello(sock, flags)" if handshake_flags else "negotiate_hello(sock)"
     assert expected_handshake in rpc_source.read_text(encoding="utf-8")
     if fallible_start:

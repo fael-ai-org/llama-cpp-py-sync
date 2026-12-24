@@ -28,20 +28,17 @@ def apply(vendor_path: Path):
         # New upstream typed-request dispatch catches malformed requests. Keep
         # the stream network restriction at that dispatch boundary.
         contents = contents.replace(b"         switch (cmd) {", b"             switch (cmd) {")
+    # Upstream v1.2 tracks the socket side for RDMA. Callback streams
+    # have no listening socket and bypass RDMA negotiation.
+    transport = vendor_path / "ggml/src/ggml-rpc/transport.cpp"
+    constructor = b"impl(sockfd_t fd, bool listen_side = false) : use_rdma(false), listen_side(listen_side), fd(fd) {}"
+    if transport.is_file() and constructor in transport.read_bytes():
+        contents = contents.replace(b"impl(sockfd_t fd) : use_rdma(false), fd(fd) {}", constructor)
+        contents = contents.replace(
+            b"use_rdma(false), fd((sockfd_t)-1), callbacks(callbacks)",
+            b"use_rdma(false), listen_side(false), fd((sockfd_t)-1), callbacks(callbacks)",
+        )
     _apply_patch_bytes(vendor_path, contents)
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def _apply_patch_bytes(vendor_path: Path, contents: bytes):

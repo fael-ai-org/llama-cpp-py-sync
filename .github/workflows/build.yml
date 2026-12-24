@@ -79,7 +79,7 @@ jobs:
       release_tag: ${{ steps.check.outputs.release_tag }}
       publish_release: ${{ steps.check.outputs.publish_release }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install jq
         run: |
@@ -193,10 +193,10 @@ jobs:
     if: needs.check-upstream.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
 
@@ -270,10 +270,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
       
@@ -337,7 +337,7 @@ jobs:
           subject-path: dist/*.whl
 
       - name: Upload wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: wheel-linux-x86_64-cpu
           path: dist/*
@@ -351,10 +351,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
 
@@ -544,7 +544,7 @@ jobs:
           subject-path: dist/*.whl
 
       - name: Upload wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: wheel-linux-x86_64-cuda-cu128
           path: dist/*
@@ -558,10 +558,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
       
@@ -631,7 +631,7 @@ jobs:
           subject-path: dist/*.whl
 
       - name: Upload wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: wheel-linux-x86_64-vulkan
           path: dist/*
@@ -647,10 +647,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
       
@@ -716,7 +716,7 @@ jobs:
           subject-path: dist/*.whl
 
       - name: Upload wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: wheel-macos-arm64-metal
           path: dist/*.whl
@@ -732,10 +732,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
 
@@ -807,7 +807,7 @@ jobs:
           subject-path: dist/*.whl
 
       - name: Upload wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: wheel-macos-arm64-vulkan
           path: dist/*.whl
@@ -821,10 +821,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
       
@@ -914,7 +914,7 @@ jobs:
           subject-path: dist/*.whl
 
       - name: Upload wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: wheel-macos-x86_64-cpu
           path: dist/*.whl
@@ -928,10 +928,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
       
@@ -1003,7 +1003,7 @@ jobs:
           subject-path: dist/*.whl
 
       - name: Upload wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: wheel-macos-x86_64-vulkan
           path: dist/*.whl
@@ -1017,10 +1017,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
 
@@ -1166,7 +1166,7 @@ jobs:
             -CertificateOutput (Join-Path $env:RUNNER_TEMP 'llama-windows-x64-cpu-test.cer')
 
       - name: Upload Windows test certificate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: certificate-windows-x64-cpu-test
           path: ${{ runner.temp }}/llama-windows-x64-cpu-test.cer
@@ -1205,7 +1205,7 @@ jobs:
           subject-path: dist/*win_amd64.whl
 
       - name: Upload wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: wheel-windows-x64-cpu
           path: dist/*win_amd64.whl
@@ -1219,10 +1219,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
 
@@ -1410,7 +1410,7 @@ jobs:
             -CertificateOutput (Join-Path $env:RUNNER_TEMP 'llama-windows-x64-cuda-test.cer')
 
       - name: Upload Windows test certificate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: certificate-windows-x64-cuda-test
           path: ${{ runner.temp }}/llama-windows-x64-cuda-test.cer
@@ -1497,7 +1497,7 @@ jobs:
           subject-path: dist/*win_amd64.whl
 
       - name: Upload wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: wheel-windows-x64-cuda-cu128
           path: dist/*win_amd64.whl
@@ -1511,10 +1511,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
 
@@ -1643,7 +1643,7 @@ jobs:
             -CertificateOutput (Join-Path $env:RUNNER_TEMP 'llama-windows-x64-vulkan-test.cer')
 
       - name: Upload Windows test certificate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: certificate-windows-x64-vulkan-test
           path: ${{ runner.temp }}/llama-windows-x64-vulkan-test.cer
@@ -1683,7 +1683,7 @@ jobs:
           subject-path: dist/*win_amd64.whl
 
       - name: Upload wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: wheel-windows-x64-vulkan
           path: dist/*win_amd64.whl
@@ -1698,14 +1698,14 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version-file: .python-version
       - name: Install wheel packaging tools
         run: python -m pip install wheel
       - name: Download the existing CUDA wheel
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: wheel-linux-x86_64-cuda-cu128
           path: existing-wheel
@@ -1726,7 +1726,7 @@ jobs:
         with:
           subject-path: dist/*.whl
       - name: Upload wheel
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: wheel-linux-x86_64-cuda-cu128
           path: dist/*.whl
@@ -1739,10 +1739,10 @@ jobs:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       
       - name: Download all wheels
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: dist
           pattern: wheel-*
@@ -1775,8 +1775,8 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
       - name: Download selected draft assets

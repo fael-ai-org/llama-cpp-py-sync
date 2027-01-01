@@ -1,5 +1,5 @@
 {
-  "llama_cpp_commit": "533fce6b4d613fcd1dc9ed64510d41608aee9cb7",
+  "llama_cpp_commit": "f1abd29bce8675f9c57a8d970e8a520b37f87b2a",
   "mtmd_abi": "tools/mtmd/mtmd.h and tools/mtmd/mtmd-helper.h C API",
   "libraries": {
     "core": "libllama",

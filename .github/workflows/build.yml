@@ -993,15 +993,26 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --force-reinstall dist/*.whl
-          python -c "from llama_cpp_py_sync._cffi_bindings import get_lib, get_mtmd_lib; get_lib(); get_mtmd_lib(); print('smoke-ok')"
           # The Intel runner's Apple Paravirtual GPU aborts in MoltenVK during
-          # feature discovery. Verify the installed backend without allocating on it.
-          GGML_VK_VISIBLE_DEVICES="" python - <<'PY'
+          # feature discovery. Verify registration with device selection disabled.
+          GGML_VK_VISIBLE_DEVICES="" VK_LOADER_DEBUG=error,warn,driver python - <<'PY'
           import ctypes
+          import json
+          import os
           from pathlib import Path
           from llama_cpp_py_sync import backends
+          from llama_cpp_py_sync._cffi_bindings import get_lib, get_mtmd_lib
 
           package = Path(backends.__file__).resolve().parent
+          icd = package / "MoltenVK_icd.json"
+          driver = (package / json.loads(icd.read_text(encoding="utf-8"))["ICD"]["library_path"]).resolve()
+          assert driver.parent == package and driver.is_file(), "Bundled MoltenVK driver is missing"
+          # Current and legacy loaders must both select the installed wheel's ICD.
+          os.environ["VK_DRIVER_FILES"] = str(icd)
+          os.environ["VK_ICD_FILENAMES"] = str(icd)
+          get_lib()
+          get_mtmd_lib()
+          print("smoke-ok")
           library = next(package.glob("libggml-vulkan*.dylib"))
           register = ctypes.CDLL(str(library)).ggml_backend_vk_reg
           register.restype = ctypes.c_void_p

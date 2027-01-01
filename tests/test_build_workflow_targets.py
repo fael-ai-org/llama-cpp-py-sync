@@ -4,6 +4,23 @@ from pathlib import Path
 WORKFLOW = Path(__file__).parents[1] / ".github" / "workflows" / "build.yml"
 
 
+def test_intel_vulkan_smoke_configures_installed_driver_before_registration():
+    import ast
+    from textwrap import dedent
+
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    job = workflow.split("  build-macos-x86_64-vulkan:", 1)[1].split("  build-windows-x64:", 1)[0]
+    step = job.split("- name: Smoke test installed wheel", 1)[1].split("- name: Attest final wheel", 1)[0]
+    assert 'GGML_VK_VISIBLE_DEVICES=""' in step
+    script = dedent(step.split("<<'PY'\n", 1)[1].rsplit("\n          PY", 1)[0])
+    ast.parse(script)
+    assert 'icd = package / "MoltenVK_icd.json"' in script
+    assert script.index('os.environ["VK_DRIVER_FILES"] = str(icd)') < script.index("get_lib()")
+    assert script.index('os.environ["VK_ICD_FILENAMES"] = str(icd)') < script.index("get_lib()")
+    assert script.index("get_mtmd_lib()") < script.index("ctypes.CDLL(str(library))")
+    assert "assert register()" in script
+
+
 def test_manual_engineering_build_is_pinned_and_artifact_only():
     check = WORKFLOW.read_text().split("  validate-bindings:", 1)[0]
     assert 'if [ "${BUILD_TARGET}" = "repackage-only" ] && [ -z "${RELEASE_TAG_INPUT}" ]' in check

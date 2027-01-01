@@ -136,6 +136,13 @@ def main():
         if mapped is not None:
             version = mapped
 
+    if not llama_tag and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        state = json.loads((project_root / ".llama_cpp_sync_state.json").read_text())
+        pin = state["last_sync_sha"]
+        code, head, _ = run_git_command(["rev-parse", "HEAD"], project_root / "vendor/llama.cpp")
+        if code or not re.fullmatch(r"[a-f0-9]{40}", pin) or head != pin:
+            raise ValueError("Engineering wheel must match the committed upstream revision")
+        version = "0.dev0+g" + pin[:12]
     if version is None:
         version = generate_version(project_root, include_dev=args.dev)
 

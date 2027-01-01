@@ -1,5 +1,5 @@
 """Version information for llama-cpp-py-sync."""
 
-__version__ = "1.2.0"
-__llama_cpp_commit__ = "7b923e6"
-__llama_cpp_tag__ = "v1.2.0"
+__version__ = "0.dev0+g533fce6b4d61"
+__llama_cpp_commit__ = "533fce6"
+__llama_cpp_tag__ = ""

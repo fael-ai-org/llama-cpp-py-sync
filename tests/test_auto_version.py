@@ -6,6 +6,26 @@ from scripts import auto_version
 from scripts.auto_version import _version_from_upstream_tag, update_version_file
 
 
+def test_untagged_engineering_dispatch_requires_exact_source(tmp_path, monkeypatch):
+    import json
+    import pytest
+
+    pin = "abcdef0123" * 4
+    state = tmp_path / ".llama_cpp_sync_state.json"
+    state.write_text(json.dumps({"last_sync_sha": pin}))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("GITHUB_REF_TYPE", "branch")
+    monkeypatch.setenv("LLAMA_CPP_RELEASE_TAG", "")
+    monkeypatch.setattr(sys, "argv", ["auto_version.py", "--project-root", str(tmp_path), "--update"])
+    monkeypatch.setattr(auto_version, "run_git_command", lambda args, cwd: (0, pin, ""))
+    auto_version.main()
+    version = tmp_path / "src/llama_cpp_py_sync/_version.py"
+    assert '0.dev0+gabcdef0123ab' in version.read_text()
+    state.write_text(json.dumps({"last_sync_sha": "b" * 40}))
+    with pytest.raises(ValueError, match="committed upstream revision"):
+        auto_version.main()
+
+
 def test_stable_upstream_tags_keep_the_same_numeric_package_version():
     assert _version_from_upstream_tag("v1.0.0") == "1.0.0"
     assert _version_from_upstream_tag("v1.2.3") == "1.2.3"

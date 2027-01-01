@@ -113,6 +113,15 @@ jobs:
             LAST_SHA=""
           fi
           echo "last_sha=${LAST_SHA}" >> $GITHUB_OUTPUT
+          # A scheduled release sync must not roll a tested snapshot back to its ancestor.
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ -n "$LAST_SHA" ] && [ "$LAST_SHA" != "$UPSTREAM_SHA" ]; then
+            git fetch --no-tags upstream "$LAST_SHA"
+            if git merge-base --is-ancestor "$UPSTREAM_SHA" "$LAST_SHA"; then
+              echo "Stable upstream release predates the checked-in snapshot"
+              echo "needs_sync=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           
           # Revalidate if a previous run committed bindings but never published
           # its tag, or upstream added a tag on an already-synchronized commit.

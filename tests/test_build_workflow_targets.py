@@ -4,6 +4,16 @@ from pathlib import Path
 WORKFLOW = Path(__file__).parents[1] / ".github" / "workflows" / "build.yml"
 
 
+def test_manual_engineering_build_is_pinned_and_artifact_only():
+    check = WORKFLOW.read_text().split("  validate-bindings:", 1)[0]
+    assert 'if [ "${BUILD_TARGET}" = "repackage-only" ] && [ -z "${RELEASE_TAG_INPUT}" ]' in check
+    assert 'if [ -n "${RELEASE_TAG}" ]; then\n            echo "publish_release=true"' in check
+    assert 'echo "publish_release=false"' in check
+    assert "UPSTREAM_SHA=$(jq -er '.last_sync_sha" in check
+    sync = (WORKFLOW.parent / "sync.yml").read_text()
+    assert 'git merge-base --is-ancestor "$UPSTREAM_SHA" "$LAST_SHA"' in sync
+
+
 def test_build_resolves_lightweight_and_annotated_tags_to_commits(tmp_path):
     import os
     import re

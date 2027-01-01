@@ -22,7 +22,7 @@ on:
         default: ''
         type: string
       force_rebuild:
-        description: 'Force rebuild even if no upstream changes'
+        description: 'Build without changes. On a branch with no release tag, use the committed upstream pin for artifacts only.'
         required: false
         default: 'false'
         type: choice
@@ -98,9 +98,8 @@ jobs:
             BUILD_TARGET="repackage-only"
           fi
 
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && \
-             [ "${BUILD_TARGET}" != "all" ] && [ -z "${RELEASE_TAG_INPUT}" ]; then
-            echo "release_tag is required when building a specific target" >&2
+          if [ "${BUILD_TARGET}" = "repackage-only" ] && [ -z "${RELEASE_TAG_INPUT}" ]; then
+            echo "release_tag is required for repackaging" >&2
             exit 1
           fi
 
@@ -120,7 +119,7 @@ jobs:
           fi
 
           # If this workflow is running for a tag, prefer building against the upstream tag SHA *if it exists upstream*.
-          # Otherwise, build against upstream HEAD.
+          # Untagged engineering builds use the exact source reviewed with the bindings.
           UPSTREAM_TAG=""
           UPSTREAM_TAG_EXISTS="false"
 
@@ -149,7 +148,7 @@ jobs:
               fi
             fi
           else
-            UPSTREAM_SHA=$(git ls-remote ${{ env.LLAMA_CPP_REPO }} HEAD | cut -f1)
+            UPSTREAM_SHA=$(jq -er '.last_sync_sha | select(test("^[0-9a-f]{40}$"))' .llama_cpp_sync_state.json)
           fi
 
           echo "upstream_tag=${UPSTREAM_TAG}" >> $GITHUB_OUTPUT
@@ -995,7 +994,22 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --force-reinstall dist/*.whl
           python -c "from llama_cpp_py_sync._cffi_bindings import get_lib, get_mtmd_lib; get_lib(); get_mtmd_lib(); print('smoke-ok')"
-          python -c "from llama_cpp_py_sync.backends import get_backend_info; info=get_backend_info(); assert info.vulkan, info; print('vulkan-backend-ok')"
+          # The Intel runner's Apple Paravirtual GPU aborts in MoltenVK during
+          # feature discovery. Verify the installed backend without allocating on it.
+          GGML_VK_VISIBLE_DEVICES="" python - <<'PY'
+          import ctypes
+          from pathlib import Path
+          from llama_cpp_py_sync import backends
+
+          package = Path(backends.__file__).resolve().parent
+          library = next(package.glob("libggml-vulkan*.dylib"))
+          register = ctypes.CDLL(str(library)).ggml_backend_vk_reg
+          register.restype = ctypes.c_void_p
+          assert register(), "Vulkan backend registration failed"
+          info = backends.get_backend_info()
+          assert info.vulkan, info
+          print("vulkan-backend-ok (installed library and registration, no GPU execution)")
+          PY
       
       - name: Attest final wheel
         uses: actions/attest@v4

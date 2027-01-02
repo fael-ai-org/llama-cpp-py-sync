@@ -128,7 +128,7 @@ def main():
     llama_tag = args.upstream_tag or os.environ.get("LLAMA_CPP_RELEASE_TAG")
 
     version = None
-    if llama_tag is None and ref_type == "tag" and ref_name:
+    if not llama_tag and ref_type == "tag" and ref_name:
         llama_tag = ref_name
 
     if llama_tag:

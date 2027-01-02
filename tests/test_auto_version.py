@@ -26,6 +26,16 @@ def test_untagged_engineering_dispatch_requires_exact_source(tmp_path, monkeypat
         auto_version.main()
 
 
+def test_tag_dispatch_with_blank_release_input_uses_ref_version(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("GITHUB_REF_TYPE", "tag")
+    monkeypatch.setenv("GITHUB_REF_NAME", "v1.3.0")
+    monkeypatch.setenv("LLAMA_CPP_RELEASE_TAG", "")
+    monkeypatch.setattr(sys, "argv", ["auto_version.py", "--project-root", str(tmp_path), "--print"])
+    auto_version.main()
+    assert capsys.readouterr().out.strip() == "1.3.0"
+
+
 def test_stable_upstream_tags_keep_the_same_numeric_package_version():
     assert _version_from_upstream_tag("v1.0.0") == "1.0.0"
     assert _version_from_upstream_tag("v1.2.3") == "1.2.3"
